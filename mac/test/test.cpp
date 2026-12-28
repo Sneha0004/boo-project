@@ -265,7 +265,7 @@ int main(int count, char **args) {
             auto saw = [&](const char *n, double p, double q) { if (p != q) { touched.insert(n); CHECK(got == booBoardSave || let == booBoardSave); } };
             saw("size", a.scale, b.scale); saw("weight", a.weight, b.weight); saw("area", a.sideArea, b.sideArea); saw("after", a.sleepAfterMinutes, b.sleepAfterMinutes); saw("nap", a.napMinutes, b.napMinutes);
             saw("see", a.sleepSeeThrough, b.sleepSeeThrough); saw("follows", a.follows, b.follows); saw("wanders", a.wanders, b.wanders); saw("webs", a.cobwebs, b.cobwebs); saw("nudges", a.nudges, b.nudges); saw("full", a.hidesInFullScreen, b.hidesInFullScreen);
-            CHECK(b.scale >= 2 && b.scale <= 4 && b.weight >= 0.5 && b.weight <= 3 && b.sideArea >= 0.05 && b.sideArea <= 0.5 && b.sleepSeeThrough >= 0 && b.sleepSeeThrough <= 0.8);
+            CHECK(!(b.follows && b.wanders) && b.scale >= 2 && b.scale <= 4 && b.weight >= 0.5 && b.weight <= 3 && b.sideArea >= 0.05 && b.sideArea <= 0.5 && b.sleepSeeThrough >= 0 && b.sleepSeeThrough <= 0.8);
         }
         boo_board_key(booKeyTab); run(0.05); CHECK(inside(boo_box(booBoard)) && boo_box(booBoard).h == bd.h);
     }
@@ -278,6 +278,13 @@ int main(int count, char **args) {
     boo_board_key(booKeyDown); boo_board_key(booKeyRight); CHECK(boo_settings().sleepAfterMinutes == 10); for (int m : {5, 1, 0, 30}) { boo_board_key(booKeyLeft); CHECK(boo_settings().sleepAfterMinutes == m); }
     boo_set_settings(original);
     CHECK(boo_board_key(booKeyEscape) == booBoardClose); boo_board_close(); run(0.1); CHECK(!boo_box(booBoard).visible);
+
+    // Following and wandering switch each other off, in the menu too, and older saved settings with both are put right.
+    { BooSettings both = boo_settings(); const BooSettings original = both; both.follows = both.wanders = true; boo_set_settings(both); CHECK(boo_settings().follows && !boo_settings().wanders);
+      open(); click(booMenu, MenuList::main, 1); CHECK(!boo_settings().follows && boo_settings().wanders); if (boo_menu_is_open()) boo_menu_close();
+      open(); click(booMenu, MenuList::main, 0); CHECK(boo_settings().follows && !boo_settings().wanders); if (boo_menu_is_open()) boo_menu_close();
+      open(); click(booMenu, MenuList::main, 0); CHECK(!boo_settings().follows && !boo_settings().wanders); if (boo_menu_is_open()) boo_menu_close();
+      boo_take_wish(); boo_set_settings(original); run(0.1); }
 
     // Updating: only a sensible offer counts, and he says what's going on.
     open(); click(booMenu, MenuList::main, 11); CHECK(boo_take_wish() == booUpdateBoo);

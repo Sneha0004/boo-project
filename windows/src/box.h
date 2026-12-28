@@ -36,6 +36,9 @@ struct MenuItem {
 enum Command { cmdNudge = 1, cmdTwirl, cmdSleep, cmdCome, cmdSend, cmdRepeat, cmdPair, cmdUpdate, cmdFollow, cmdWander, cmdSmall, cmdMedium, cmdLarge, cmdSettings, cmdQuit,
                cmdBubble, cmdBat, cmdUndress, cmdDress = 100 };        // cmdDress + n puts on or takes off accessory n
 
+/// Boo follows the cursor or wanders around, or neither, but never both: switching one on switches the other off.
+inline void choose(bool &one, bool &other, bool on) { one = on; if (on) other = false; }
+
 using Outfit = std::array<std::string, 3>;     // accessory files worn on neck, eyes and head
 struct MenuState { bool follows, wanders, asleep; int scale; const Outfit &outfit; const std::string &box; bool paired = false, canRepeat = false; };
 /// What each list says, in order.

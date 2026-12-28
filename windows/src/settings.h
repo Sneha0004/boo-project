@@ -56,10 +56,11 @@ private:
     Area body, area;
     int k = 0;
     uint32_t drawn = 0;
-    POINT at{};
+    POINT at{}, mouse{};
     bool shown = false, login = false, unsaved = false, pressedClose = false;
 
     void refresh();
+    bool mouseMoved();
     void take(std::optional<Board::Change>);
     LRESULT handle(UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);

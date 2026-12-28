@@ -607,8 +607,8 @@ void App::run(int command) {
     case cmdPair: writer.close(); board.close(); pairer.open(wide(post.courier.box.code)); break;
     case cmdUpdate: pairer.close(); board.close(); update(); break;            // so there is room to say how it goes
     case cmdRepeat: post.courier.repeat(); break;
-    case cmdFollow: settings.follows = !settings.follows; break;
-    case cmdWander: settings.wanders = !settings.wanders; break;
+    case cmdFollow: choose(settings.follows, settings.wanders, !settings.follows); break;
+    case cmdWander: choose(settings.wanders, settings.follows, !settings.wanders); break;
     case cmdSmall: case cmdMedium: case cmdLarge: settings.scale = command - cmdSmall + 2; break;
     case cmdSettings: return showSettings();
     case cmdQuit: DestroyWindow(window); return;

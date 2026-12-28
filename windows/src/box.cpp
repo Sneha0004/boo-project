@@ -629,8 +629,7 @@ bool within(const Area &a, int x, int y) { return x >= a.left && x < a.right && 
 
 bool Board::isOn(Setting s) const {
     auto on = [&](Setting t) { return values[size_t(t)] != 0; };
-    if (s == wanders) return !on(follows);
-    if (s == area) return !on(follows) && on(wanders);
+    if (s == area) return on(wanders);
     if (s == nap || s == seeThrough || s == cobwebs) return on(sleepAfter);
     return true;
 }

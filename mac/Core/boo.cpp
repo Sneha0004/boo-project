@@ -232,8 +232,8 @@ void run(int command) {
     case cmdRepeat: courier.repeat(); return;
     case cmdSettings: wish = booOpenSettings; return;
     case cmdQuit: wish = booQuit; return;
-    case cmdFollow: settings.follows = !settings.follows; break;
-    case cmdWander: settings.wanders = !settings.wanders; break;
+    case cmdFollow: choose(settings.follows, settings.wanders, !settings.follows); break;
+    case cmdWander: choose(settings.wanders, settings.follows, !settings.wanders); break;
     case cmdSmall: case cmdMedium: case cmdLarge: settings.scale = command - cmdSmall + 2; break;
     case cmdBubble: dialogStyle = "bubble"; break;
     case cmdBat: dialogStyle = "bat"; break;
@@ -286,7 +286,11 @@ void boo_start(BooHost h, double x, double y, uint32_t seed) {
 }
 
 BooSettings boo_settings(void) { return settings; }
-void boo_set_settings(BooSettings s) { settings = s; applySettings(); }
+void boo_set_settings(BooSettings s) {
+    settings = s;
+    if (s.follows) settings.wanders = false;                     // older versions could save both
+    applySettings();
+}
 const char *boo_outfit(int slot) { return outfit[std::clamp(slot, 0, 2)].c_str(); }
 void boo_set_outfit(int slot, const char *file) {
     if (slot < 0 || slot > 2) return;
@@ -466,8 +470,8 @@ static int take(std::optional<Board::Change> c) {
     case Setting::weight: settings.weight = v; break;
     case Setting::fullScreen: settings.hidesInFullScreen = on; break;
     case Setting::login: return booBoardLogin;
-    case Setting::follows: settings.follows = on; break;
-    case Setting::wanders: settings.wanders = on; break;
+    case Setting::follows: choose(settings.follows, settings.wanders, on); break;
+    case Setting::wanders: choose(settings.wanders, settings.follows, on); break;
     case Setting::area: settings.sideArea = v; break;
     case Setting::sleepAfter: settings.sleepAfterMinutes = v; break;
     case Setting::nap: settings.napMinutes = v; break;

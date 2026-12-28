@@ -22,6 +22,7 @@ def screen(w, name):
     l, t, r, b = rect(w); W_, H = r-l, b-t; dc = u.GetWindowDC(None); m = g.CreateCompatibleDC(dc); bm = g.CreateCompatibleBitmap(dc, W_, H); g.SelectObject(m, bm); g.BitBlt(m, 0, 0, W_, H, dc, l, t, 0xCC0020)
     head = (C.c_uint32*10)(40, W_, (-H) & 0xffffffff, 1 | 32 << 16); buf = C.create_string_buffer(W_*H*4); g.GetDIBits(m, bm, 0, H, buf, head, 0)
     im = Image.frombuffer('RGB', (W_, H), buf, 'raw', 'BGRX', 0, 1); im.save(out / (name + '.png')); return im
+home.mkdir(); (home / 'settings.json').write_text('{"hidesInFullScreen": false}')     # or switching windows on this PC could hide him
 subprocess.Popen([str(exe), '--profile', N, '--pair', 'http://127.0.0.1:9#abcdefghijklmnopqrstuvwx'])
 try:
     wait('Boo', lambda: main(N)); time.sleep(1.5)

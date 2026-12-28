@@ -51,6 +51,7 @@ void Settings::load() {
     flag("hidesInFullScreen", hidesInFullScreen);
     flag("follows", follows);
     flag("wanders", wanders);
+    if (follows) wanders = false;                                // older versions could save both
     flag("cobwebs", cobwebs);
     flag("nudges", nudges);
     flag("seesInside", seesInside);
@@ -141,6 +142,7 @@ void SettingsBox::open(Settings &s) {
     c.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     c.lpszClassName = L"BooSettings";
     RegisterClassExW(&c);
+    GetCursorPos(&mouse);
     before = GetForegroundWindow();
     window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, c.lpszClassName, L"Boo Settings", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, c.hInstance, nullptr);
     if (!window) return;
@@ -210,8 +212,8 @@ void SettingsBox::take(std::optional<Board::Change> c) {
             if (!OpenAtLogin::set(on)) board.problem = "Windows didn't allow that.";
             login = OpenAtLogin::isOn();
             break;
-        case Setting::follows: s.follows = on; break;
-        case Setting::wanders: s.wanders = on; break;
+        case Setting::follows: choose(s.follows, s.wanders, on); break;
+        case Setting::wanders: choose(s.wanders, s.follows, on); break;
         case Setting::area: s.sideArea = v; break;
         case Setting::sleepAfter: s.sleepAfterMinutes = int(v); break;
         case Setting::nap: s.napMinutes = int(v); break;
@@ -232,6 +234,14 @@ LRESULT CALLBACK SettingsBox::procedure(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return self && self->window == w ? self->handle(m, wp, lp) : DefWindowProcW(w, m, wp, lp);
 }
 
+/// Windows also says the mouse moved, or left, when only a window did. A mouse at rest must not take the line from the arrow keys.
+bool SettingsBox::mouseMoved() {
+    POINT p;
+    if (!GetCursorPos(&p) || (p.x == mouse.x && p.y == mouse.y)) return false;
+    mouse = p;
+    return true;
+}
+
 LRESULT SettingsBox::handle(UINT m, WPARAM wp, LPARAM lp) {
     const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     switch (m) {
@@ -242,14 +252,16 @@ LRESULT SettingsBox::handle(UINT m, WPARAM wp, LPARAM lp) {
         if (!pressedClose) take(board.press(x, y));
         return 0;
     case WM_MOUSEMOVE: {
-        TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, window, 0};
-        TrackMouseEvent(&e);
         auto c = GetCapture() == window ? board.drag(x) : std::nullopt;
-        board.hover(x, y);
+        if (mouseMoved()) {
+            TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, window, 0};
+            TrackMouseEvent(&e);
+            board.hover(x, y);
+        }
         take(c);
         return 0;
     }
-    case WM_MOUSELEAVE: board.hover(-1, -1); refresh(); return 0;
+    case WM_MOUSELEAVE: if (mouseMoved()) { board.hover(-1, -1); refresh(); } return 0;
     case WM_LBUTTONUP: {
         const bool closes = pressedClose && board.isOverClose(x, y);
         ReleaseCapture();
