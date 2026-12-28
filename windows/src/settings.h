@@ -1,7 +1,9 @@
-// Everything that is remembered, and the settings window.
+// Everything that is remembered, and the box to change it in.
 #pragma once
 #include "win.h"
+#include "box.h"
 #include "ghost.h"
+#include "picture.h"
 #include <array>
 #include <string>
 
@@ -32,9 +34,33 @@ bool set(bool on);
 void repair();                         // the .exe may have been moved since
 }
 
-namespace SettingsWindow {
-/// Opens it, or brings it to the front. `changed` is called after every change.
-void show(Settings &settings, std::function<void()> changed);
-/// The menu changed something, or the colours did.
-void refresh();
-}
+/// The settings, in the same kind of box as everything else. How it looks and what it does is up to `Board` in box.h.
+class SettingsBox {
+public:
+    std::function<void()> changed = [] {};     // a setting
+    std::function<void()> moved = [] {};       // opened or closed
+    /// Appears at the next `follow`, or comes to the front.
+    void open(Settings &);
+    void close();
+    bool isOpen() const { return window; }
+    /// Shows it, or keeps it at his head. `body` and `area` are on screen, y down.
+    void follow(BoxStyle, const RECT &body, const RECT &area, int k);
+    void hide();
+    HWND handle() const { return window; }
+private:
+    HWND window = nullptr, before = nullptr;
+    Settings *settings = nullptr;
+    Picture picture;
+    Board board;
+    BoxStyle style = BoxStyle::bubble;
+    Area body, area;
+    int k = 0;
+    uint32_t drawn = 0;
+    POINT at{};
+    bool shown = false, login = false, unsaved = false, pressedClose = false;
+
+    void refresh();
+    void take(std::optional<Board::Change>);
+    LRESULT handle(UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
+};

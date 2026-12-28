@@ -593,3 +593,276 @@ Paper::Button Paper::buttonAt(int px, int py) const {
     auto in = [&](const Area &a) { return px >= a.left && px < a.right && py >= a.top && py < a.bottom; };
     return in(send) ? Button::send : in(close) ? Button::close : Button::none;
 }
+
+// MARK: Settings
+
+namespace {
+enum class Control { sizes, slider, toggle, steps };
+struct Knob { Setting what; Control control; const char *label; double lo = 0, hi = 1; };
+struct Topic { const char *name; std::vector<Knob> knobs; const char *note = nullptr, *other = nullptr; };       // `other` on the Mac
+using enum Setting;
+const std::vector<Topic> &allTopics() {
+    static const std::vector<Topic> all{
+        {"Boo", {{size, Control::sizes, "Size", 2, 4}, {weight, Control::slider, "Weight", 0.5, 3}, {fullScreen, Control::toggle, "Hide in full screen"},
+                 {login, Control::toggle, "Open at login"}}},
+        {"Moving", {{follows, Control::toggle, "Follow my cursor"}, {wanders, Control::toggle, "Wander around"}, {area, Control::slider, "Area on each side", 0.05, 0.5}},
+         "Boo mostly keeps to this much of the screen on the left and right. Drag him anywhere else and he stays around there."},
+        {"Sleeping", {{sleepAfter, Control::steps, "Fall asleep after"}, {nap, Control::steps, "Wake up after"}, {seeThrough, Control::slider, "See-through while asleep", 0, 0.8},
+                      {cobwebs, Control::toggle, "Gather cobwebs"}}},
+        {"Nudging", {{nudges, Control::toggle, "Nudge something after waking up"}, {inside, Control::toggle, "Buttons and text"}},
+         "With this off, Boo nudges only windows and the edge of the screen. He sees where buttons and text are, not what they say.",
+         "Without access, Boo nudges only windows and the edge of the screen. He sees where buttons and text are, not what they say."}};
+    return all;
+}
+const Knob &knobFor(Setting s) {
+    for (auto &t : allTopics()) for (auto &n : t.knobs) if (n.what == s) return n;
+    return allTopics()[0].knobs[0];
+}
+struct Step { int value; const char *words; };
+const std::vector<Step> &stepsOf(Setting s) {
+    static const std::vector<Step> after{{1, "1 minute"}, {5, "5 minutes"}, {10, "10 minutes"}, {15, "15 minutes"}, {30, "30 minutes"}, {0, "Never"}},
+        naps{{2, "2-4 minutes"}, {5, "5-10 minutes"}, {10, "10-20 minutes"}, {20, "20-40 minutes"}, {0, "When I wake him"}};
+    return s == sleepAfter ? after : naps;
+}
+bool within(const Area &a, int x, int y) { return x >= a.left && x < a.right && y >= a.top && y < a.bottom; }
+}
+
+bool Board::isOn(Setting s) const {
+    auto on = [&](Setting t) { return values[size_t(t)] != 0; };
+    if (s == wanders) return !on(follows);
+    if (s == area) return !on(follows) && on(wanders);
+    if (s == nap || s == seeThrough || s == cobwebs) return on(sleepAfter);
+    return true;
+}
+
+void Board::paint(const Lettering &other) {
+    const bool bubble = style == BoxStyle::bubble;
+    const uint32_t dim = 0xffaa9ea8, off = 0xff74687a;
+    const int edges = 30 * bigPixel(k), room = std::min(172 * k, std::max(120 * k, roomW - edges));
+    const int nameH = 13 * k, gap = 5 * k, rowH = 13 * k;
+    int rowsH = 0;                                               // as tall as the tallest topic, so it doesn't jump about
+    for (auto &t : allTopics()) rowsH = std::max(rowsH, int(t.knobs.size()) * rowH + (t.note ? 31 * k : 0));
+    const int inside_ = nameH + gap + rowsH + 2 * k + 9 * k;
+
+    int left, top, innerW, innerH;
+    art = spread(small(style, room + 4 * k + (bubble ? 9 * bigPixel(k) : 0), inside_ + 2 * k, k), style, mirrored, left, top, innerW, innerH);
+    left = bubble ? left + 2 * k : left + (innerW - room) / 2;
+    const int right = left + room;
+    top += (innerH - inside_) / 2;
+    const Area all{0, 0, art.w, art.h};
+    auto fill = [&](int x0, int y0, int w, int h, uint32_t c) {
+        for (int j = std::max(0, y0); j < std::min(art.h, y0 + h); j++) for (int i = std::max(0, x0); i < std::min(art.w, x0 + w); i++) art.p[j * art.w + i] = c;
+    };
+    auto bigger = [&](int x0, int y0, const char *s, uint32_t c) {          // the menu's letters
+        for (; *s; s++) {
+            for (int r = 0; r < 14; r++) for (int i = 0; i < 16; i++) if (font_rows[*s - 32][r] >> i & 1) fill(x0 + i * k, y0 + r * k, k, k, c);
+            x0 += font_widths[*s - 32] * k;
+        }
+    };
+    auto words = [&](int x0, int y0, const std::string &s, uint32_t c, int align = 0) {        // -1 ends there, 0 starts, 1 centred
+        Art a = lay(s, room, 9 * k, k, c, other);
+        x0 -= align < 0 ? a.w : align > 0 ? a.w / 2 : 0;
+        stamp(art, a, x0, y0, all);
+        return a.w;
+    };
+    auto heart = [&](int x0, int y0, uint32_t c) {
+        const char *const *h = emotePixels(Emote::heart, 0);
+        for (int r = 0; h[r]; r++) for (int i = 0; h[r][i]; i++) if (h[r][i] == '#') fill(x0 + i * k, y0 + r * k, k, k, c);
+    };
+    auto arrow = [&](int x0, int y0, bool back, uint32_t c) {               // as in the menu
+        for (int i = 0; i < 3; i++) fill(x0 + (back ? 2 - i : i) * k, y0 + i * k, k, (5 - 2 * i) * k, c);
+    };
+
+    // The topics, spread over the whole width.
+    topics.clear();
+    int total = 0;
+    for (auto &t : allTopics()) total += textWidth(t.name) * k;
+    const int between = (room - total) / int(allTopics().size());
+    int x0 = left;
+    for (size_t i = 0; i < allTopics().size(); i++) {
+        const char *name = allTopics()[i].name;
+        int w = textWidth(name) * k + between;
+        const bool here = int(i) == topic;
+        if (here) fill(x0, top, w, nameH, bar);
+        bigger(x0 + between / 2, top - k, name, here ? ink : dim);
+        topics.push_back({x0, top - 2 * k, x0 + w, top + nameH + 2 * k});
+        x0 += w;
+    }
+    int y0 = top + nameH + gap;
+    fill(left, top + nameH, room, k, bar);
+
+    lines.clear();
+    const Topic &t = allTopics()[topic];
+    for (auto &n : t.knobs) {
+        const bool on = isOn(n.what);
+        const double v = values[size_t(n.what)];
+        const uint32_t c = on ? light : off, strong = on ? pink : off;
+        Line l{n.what, {left - 2 * k, y0, right + 2 * k, y0 + rowH}, {}};
+        if (on && int(lines.size()) == line) fill(l.area.left, y0, l.area.right - l.area.left, rowH, 0xff352b3c);
+        const int text = y0 + 2 * k;
+        words(left, text, n.label, c);
+        if (n.control == Control::toggle && n.what == inside && asksForAccess) {
+            int w = words(right, text, v ? "Allowed" : "Allow...", v ? dim : strong, -1);
+            l.control = {right - w - 3 * k, y0, right + 2 * k, y0 + rowH};
+        } else if (n.control == Control::toggle) {
+            heart(right - 7 * k, y0 + 4 * k, v ? strong : 0xff544858);
+            l.control = l.area;
+        } else if (n.control == Control::sizes) {
+            int at = right;
+            for (int i = 2; i >= 0; i--) {
+                const char *name = std::array{"Small", "Medium", "Large"}[i];
+                int w = lay(name, room, 9 * k, k, c, other).w + 6 * k;
+                at -= w;
+                const bool chosen = int(v) == i + 2;
+                if (chosen) fill(at, y0 + k, w, 11 * k, bar);
+                words(at + 3 * k, text, name, chosen ? ink : c);
+                (i == 0 ? l.control.left : i == 1 ? l.first : l.last) = at;
+            }
+            l.control = {l.control.left, y0, right + 2 * k, y0 + rowH};
+        } else if (n.control == Control::steps) {
+            const auto &steps = stepsOf(n.what);
+            std::string shown = std::to_string(int(v)) + " minutes";
+            for (auto &s : steps) if (s.value == int(v)) shown = s.words;
+            const int wide = 74 * k;
+            words(right - wide / 2, text, shown, c, 1);
+            arrow(right - wide, y0 + 4 * k, true, strong);
+            arrow(right - 3 * k, y0 + 4 * k, false, strong);
+            l.control = {right - wide - 3 * k, y0, right + 2 * k, y0 + rowH};
+        } else {
+            const bool heavy = n.what == weight;
+            int end = right - 24 * k;
+            if (heavy) { words(right, text, "Heavy", on ? dim : off, -1); end = right - 28 * k; }
+            else words(right, text, std::to_string(int(std::round(v * 100))) + "%", on ? dim : off, -1);
+            l.last = end;
+            l.first = end - 46 * k;
+            if (heavy) words(l.first - 6 * k, text, "Light", on ? dim : off, -1);
+            const int at = l.first + int(std::round((l.last - l.first) / k * std::clamp((v - n.lo) / (n.hi - n.lo), 0.0, 1.0))) * k;
+            fill(l.first, y0 + 6 * k, l.last - l.first, k, 0xff74687a);
+            fill(l.first, y0 + 6 * k, at - l.first, k, strong);
+            heart(at - 3 * k, y0 + 4 * k, strong);
+            l.control = {l.first - 5 * k, y0, l.last + 5 * k, y0 + rowH};
+        }
+        lines.push_back(l);
+        y0 += rowH;
+    }
+    const std::string note = !problem.empty() ? problem : !t.note ? "" : asksForAccess && t.other ? t.other : t.note;
+    if (!note.empty()) stamp(art, lay(note, room, 27 * k, k, problem.empty() ? dim : 0xffff8fab, other), left, y0 + 3 * k, all);
+    const int foot = top + nameH + gap + rowsH + 2 * k;
+    int w = words(right, foot, "Esc to close", overClose ? 0xffffffff : dim, -1);
+    close = {right - w - 2 * k, foot - k, right + 2 * k, foot + 10 * k};
+    changed = false;
+    version++;
+}
+
+void Board::follow(const SettingValues &v, BoxStyle s, const Area &body, const Area &screen, int size_, const Lettering &other) {
+    int acrossW = screen.right - screen.left, acrossH = screen.bottom - screen.top;
+    if (art.p.empty() || changed || v != values || s != style || size_ != k || acrossW != roomW || acrossH != roomH) {
+        values = v;
+        style = s;
+        k = size_;
+        roomW = acrossW;
+        roomH = acrossH;
+        paint(other);
+    }
+    if (bool flip = pointsLeft(art, style, body, screen); flip != mirrored) { mirrored = flip; paint(other); }
+    settle(art, style == BoxStyle::bubble, mirrored, body, screen, k, 0, x, y);
+}
+
+std::optional<Board::Change> Board::set(Setting s, double v, bool done) {
+    if (values[size_t(s)] == v) return {};
+    values[size_t(s)] = v;
+    changed = true;
+    problem.clear();
+    return Change{s, v, done};
+}
+
+std::optional<Board::Change> Board::slide(const Line &l, int px) {
+    const Knob &n = knobFor(l.what);
+    double v = n.lo + (n.hi - n.lo) * (px - l.first) / std::max(1, l.last - l.first);
+    return set(l.what, std::clamp(std::round(v * 100) / 100, n.lo, n.hi), false);
+}
+
+/// The next or the one before, round and round. Someone may have saved a number that isn't in the list.
+static double stepped(Setting s, double v, int by) {
+    auto &steps = stepsOf(s);
+    const int n = int(steps.size());
+    for (int i = 0; i < n; i++) if (steps[i].value == int(v)) return steps[(i + by + n) % n].value;
+    int above = 0;
+    while (above < n - 1 && steps[above].value < v) above++;
+    return steps[by > 0 ? above : std::max(0, above - 1)].value;
+}
+
+std::optional<Board::Change> Board::press(int px, int py) {
+    held = -1;
+    for (size_t i = 0; i < topics.size(); i++) if (within(topics[i], px, py)) { turnTo(int(i)); return {}; }
+    for (size_t i = 0; i < lines.size(); i++) {
+        const Line &l = lines[i];
+        if (!within(l.control, px, py) || !isOn(l.what)) continue;
+        const double v = values[size_t(l.what)];
+        switch (knobFor(l.what).control) {
+        case Control::toggle:
+            if (l.what == inside && asksForAccess) return v ? std::nullopt : std::optional(Change{inside, 1});     // up to macOS
+            return set(l.what, v ? 0 : 1);
+        case Control::sizes: return set(l.what, px >= l.last ? 4 : px >= l.first ? 3 : 2);
+        case Control::steps: return set(l.what, stepped(l.what, v, px < (l.control.left + l.control.right) / 2 ? -1 : 1));
+        case Control::slider: held = int(i); return slide(l, px);
+        }
+    }
+    return {};
+}
+
+std::optional<Board::Change> Board::drag(int px) { return held < 0 ? std::nullopt : slide(lines[held], px); }
+
+std::optional<Board::Change> Board::release() {
+    if (held < 0) return {};
+    const Setting s = lines[held].what;
+    held = -1;
+    return Change{s, values[size_t(s)]};
+}
+
+void Board::hover(int px, int py) {
+    int now = -1;
+    for (size_t i = 0; i < lines.size(); i++) if (within(lines[i].area, px, py) && isOn(lines[i].what)) now = int(i);
+    if (held >= 0) now = held;
+    const bool over = isOverClose(px, py);
+    if (now == line && over == overClose) return;
+    line = now;
+    overClose = over;
+    changed = true;
+}
+
+bool Board::isOverClose(int px, int py) const { return within(close, px, py); }
+
+void Board::turnTo(int t) {
+    const int n = int(allTopics().size());
+    topic = (t % n + n) % n;
+    line = held = -1;
+    problem.clear();
+    changed = true;
+}
+
+std::optional<Board::Change> Board::key(Key k_) {
+    const int n = int(lines.size());
+    if (k_ == Key::topic) { turnTo(topic + 1); return {}; }
+    if (k_ == Key::up || k_ == Key::down) {
+        const int by = k_ == Key::up ? -1 : 1;
+        int at = line < 0 ? (by > 0 ? -1 : n) : line;
+        do at += by; while (at >= 0 && at < n && !isOn(lines[at].what));
+        if (at >= 0 && at < n) { line = at; changed = true; }
+        return {};
+    }
+    const int by = k_ == Key::left ? -1 : 1;
+    if (line < 0 || line >= n) { if (k_ != Key::act) turnTo(topic + by); return {}; }
+    const Setting s = lines[line].what;
+    const Knob &knob = knobFor(s);
+    const double v = values[size_t(s)];
+    if (!isOn(s)) return {};
+    if (knob.control == Control::toggle) {
+        if (k_ != Key::act) return {};
+        if (s == inside && asksForAccess) return v ? std::nullopt : std::optional(Change{inside, 1});
+        return set(s, v ? 0 : 1);
+    }
+    if (knob.control == Control::steps) return set(s, stepped(s, v, by));
+    if (k_ == Key::act) return {};
+    return set(s, std::clamp(v + by * (knob.control == Control::slider ? 0.05 : 1), knob.lo, knob.hi));
+}

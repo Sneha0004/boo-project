@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -249,6 +250,34 @@ int main(int count, char **args) {
     boo_write_close(); run(0.1); boo_write_open(false); run(0.1); CHECK(boo_box(booWriter).h == empty); boo_write_close(); run(0.1);
 
     CHECK(boo_mail_pair("") && !boo_mail_pairing().valid); boo_mail_state(booAlone); run(8);
+
+    // The settings: every switch, bar and arrow, by mouse and by keys.
+    open(); click(booMenu, MenuList::main, 12); CHECK(boo_take_wish() == booOpenSettings);
+    BooSettings kept = boo_settings(); const BooSettings original = kept; kept.follows = false; kept.wanders = kept.cobwebs = true; kept.sleepAfterMinutes = kept.napMinutes = 5; boo_set_settings(kept); boo_board_state(false, false, nullptr); boo_board_open(); run(0.1); BooBox bd = boo_box(booBoard); CHECK(bd.visible && inside(bd)); save("settings-bubble");
+    v = bd.version; run(1); CHECK(boo_box(booBoard).version == v);                  // nothing is drawn twice
+    // Presses everywhere on each topic and sees what can be changed.
+    std::set<std::string> touched; int logins = 0, access = 0, closes = 0;
+    for (int topic = 0; topic < 4; topic++) {
+        for (int y = 0; y < bd.h; y += 6) for (int x = 0; x < bd.w; x += 6) {
+            if (y < 40) continue;                                                    // the topics themselves
+            boo_set_settings(kept); run(0.02); BooSettings a = kept; int got = boo_board_press(x, y), let = boo_board_release(x, y); BooSettings b = boo_settings();
+            logins += got == booBoardLogin; access += got == booBoardAccess; closes += let == booBoardClose;
+            auto saw = [&](const char *n, double p, double q) { if (p != q) { touched.insert(n); CHECK(got == booBoardSave || let == booBoardSave); } };
+            saw("size", a.scale, b.scale); saw("weight", a.weight, b.weight); saw("area", a.sideArea, b.sideArea); saw("after", a.sleepAfterMinutes, b.sleepAfterMinutes); saw("nap", a.napMinutes, b.napMinutes);
+            saw("see", a.sleepSeeThrough, b.sleepSeeThrough); saw("follows", a.follows, b.follows); saw("wanders", a.wanders, b.wanders); saw("webs", a.cobwebs, b.cobwebs); saw("nudges", a.nudges, b.nudges); saw("full", a.hidesInFullScreen, b.hidesInFullScreen);
+            CHECK(b.scale >= 2 && b.scale <= 4 && b.weight >= 0.5 && b.weight <= 3 && b.sideArea >= 0.05 && b.sideArea <= 0.5 && b.sleepSeeThrough >= 0 && b.sleepSeeThrough <= 0.8);
+        }
+        boo_board_key(booKeyTab); run(0.05); CHECK(inside(boo_box(booBoard)) && boo_box(booBoard).h == bd.h);
+    }
+    if (touched.size() != 11 || !logins || !access || !closes) { for (auto &n : touched) printf("%s ", n.c_str()); printf("login %d access %d close %d\n", logins, access, closes); }
+    CHECK(touched.size() == 11 && logins && access && closes);
+    boo_set_settings(kept); run(0.1); v = boo_box(booBoard).version; boo_board_state(true, true, "No."); run(0.1); CHECK(boo_box(booBoard).version != v);
+    boo_board_key(booKeyDown); boo_board_key(booKeyRight); CHECK(boo_settings().scale == std::min(4, kept.scale + 1)); boo_board_key(booKeyDown); boo_board_key(booKeyLeft); CHECK(std::fabs(boo_settings().weight - (kept.weight - 0.05)) < 1e-9);
+    boo_set_dialog_style("bat"); run(0.1); CHECK(inside(boo_box(booBoard))); save("settings-bat"); boo_set_dialog_style("bubble");
+    kept.sleepAfterMinutes = 7; boo_set_settings(kept); run(0.1); boo_board_key(booKeyTab); boo_board_key(booKeyTab); run(0.1);        // a number that isn't in the list
+    boo_board_key(booKeyDown); boo_board_key(booKeyRight); CHECK(boo_settings().sleepAfterMinutes == 10); for (int m : {5, 1, 0, 30}) { boo_board_key(booKeyLeft); CHECK(boo_settings().sleepAfterMinutes == m); }
+    boo_set_settings(original);
+    CHECK(boo_board_key(booKeyEscape) == booBoardClose); boo_board_close(); run(0.1); CHECK(!boo_box(booBoard).visible);
 
     // Updating: only a sensible offer counts, and he says what's going on.
     open(); click(booMenu, MenuList::main, 11); CHECK(boo_take_wish() == booUpdateBoo);

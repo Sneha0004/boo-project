@@ -4,7 +4,7 @@
 #include <string>
 
 /// Goes up by one for every version that is given out. The release and mac/build.sh read this line.
-constexpr int booVersion = 3;
+constexpr int booVersion = 4;
 /// The releases on GitHub. Each holds the finished apps and a latest.json, made by .github/workflows/build.yml.
 inline const char updatePage[] = "https://github.com/Sneha0004/boo-project/releases/";
 inline const char updateOffer[] = "latest/download/latest.json";          // always the newest release

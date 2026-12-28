@@ -18,7 +18,7 @@ typedef struct { bool visible; int x, y, w, h; uint32_t version; const uint32_t 
 typedef struct {
     int scale;
     double weight, sideArea, sleepAfterMinutes, napMinutes, sleepSeeThrough;
-    bool follows, wanders, cobwebs, nudges;
+    bool follows, wanders, cobwebs, nudges, hidesInFullScreen;
 } BooSettings;
 
 /// What the shared code asks the Mac for.
@@ -33,8 +33,8 @@ typedef struct {
     void (*keepMail)(void);                                  // boo_mail_saved changed
 } BooHost;
 
-enum { booMenu, booList, booPreview, booSpeech, booWriter };            // the boxes
-enum { booKeyEscape, booKeyUp, booKeyDown, booKeyLeft, booKeyRight, booKeyEnter };
+enum { booMenu, booList, booPreview, booSpeech, booWriter, booBoard };            // the boxes
+enum { booKeyEscape, booKeyUp, booKeyDown, booKeyLeft, booKeyRight, booKeyEnter, booKeyTab };
 enum { booNothing, booChanged, booOpenSettings, booQuit, booWriteMessage, booAskForPairing, booUpdateBoo };   // what boo_take_wish returns
 
 void boo_start(BooHost host, double x, double y, uint32_t seed);
@@ -121,6 +121,19 @@ int boo_write_place_at(int x, int y);
 int boo_write_beyond(int place, int rows);                   // the place so many lines up or down
 int boo_write_edge(int place, bool end);                     // where its line starts or ends
 BooArea boo_write_caret(void);
+
+// The settings, in the same kind of box. The changes are already made; what comes back says what's left to do.
+enum { booBoardNothing, booBoardSave, booBoardLogin, booBoardAccess, booBoardClose };
+void boo_board_open(void);
+void boo_board_close(void);
+bool boo_board_is_open(void);
+/// What only macOS knows. `problem` is shown until something else is touched, and may be null.
+void boo_board_state(bool opensAtLogin, bool canSeeInside, const char *problem);
+void boo_board_hover(int x, int y);                          // pixels from the box's top left
+int boo_board_press(int x, int y);
+int boo_board_drag(int x);
+int boo_board_release(int x, int y);
+int boo_board_key(int key);
 
 #ifdef __cplusplus
 }

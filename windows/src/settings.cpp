@@ -1,12 +1,11 @@
 #include "settings.h"
 #include "profile.h"
-#include "theme.h"
+#include "speech.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <dwmapi.h>
 #include <shlobj.h>
 
 // MARK: Saving
@@ -35,7 +34,7 @@ void Settings::load() {
         fclose(f);
     }
     auto number = [&](const char *n, auto &v, double lo, double hi) {
-        if (auto s = valueOf(json, n)) v = std::remove_reference_t<decltype(v)>(limited(atof(s), lo, hi));
+        if (auto s = valueOf(json, n)) v = std::remove_reference_t<decltype(v)>(std::clamp(atof(s), lo, hi));
     };
     auto flag = [&](const char *n, bool &v) { if (auto s = valueOf(json, n)) v = *s == 't'; };
     auto point = [&](const char *n, std::optional<Point> &v) {
@@ -125,437 +124,152 @@ void OpenAtLogin::repair() {
     if (RegGetValueW(HKEY_CURRENT_USER, runKey, Profile::title().c_str(), RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS) writeCommand();
 }
 
-// MARK: The window. Built on demand and thrown away on close, so it costs nothing the rest of the time.
+// MARK: The box
 
-namespace {
-
-enum class Kind { segments, slider, toggle, choice };
-struct Row {
-    Kind kind;
-    const wchar_t *label;
-    bool *flag = nullptr;                      // toggle; none for "Open at login"
-    double *amount = nullptr;                  // slider
-    double lo = 0, hi = 1;
-    int *number = nullptr;                     // segments and choice
-    std::vector<std::pair<int, const wchar_t *>> options;
-    std::function<bool()> enabled = [] { return true; };
-    bool lightHeavy = false;
-    RECT area{};
-};
-struct Section { const wchar_t *title; std::vector<int> rows; const wchar_t *note; int column; RECT card{}, titleArea{}, noteArea{}; };
-
-struct Panel {
-    HWND window = nullptr;
-    Settings *s = nullptr;
-    std::function<void()> changed;
-    std::vector<Row> rows;
-    std::vector<Section> sections;
-    HFONT text = nullptr, bold = nullptr, fine = nullptr;
-    double unit = 1;
-    bool dark = false, showsFocus = false, unsaved = false;
-    bool login = false, loginFailed = false;
-    int focus = 0, dragging = -1;
-    int px(double v) const { return int(std::round(v * unit)); }
-};
-Panel *panel = nullptr;
-
-void build(Panel &p) {
-    Settings &s = *p.s;
-    auto add = [&](Row r) { p.rows.push_back(std::move(r)); return int(p.rows.size()) - 1; };
-    auto toggle = [&](const wchar_t *label, bool *flag, std::function<bool()> on = [] { return true; }) {
-        Row r{Kind::toggle, label}; r.flag = flag; r.enabled = std::move(on); return add(std::move(r));
-    };
-    auto slider = [&](const wchar_t *label, double *v, double lo, double hi, std::function<bool()> on = [] { return true; }) {
-        Row r{Kind::slider, label}; r.amount = v; r.lo = lo; r.hi = hi; r.enabled = std::move(on); return add(std::move(r));
-    };
-    auto choice = [&](Kind k, const wchar_t *label, int *v, std::vector<std::pair<int, const wchar_t *>> o,
-                      std::function<bool()> on = [] { return true; }) {
-        Row r{k, label}; r.number = v; r.options = std::move(o); r.enabled = std::move(on); return add(std::move(r));
-    };
-    auto sleeps = [&s] { return s.sleepAfterMinutes != 0; };
-
-    int size = choice(Kind::segments, L"Size", &s.scale, {{2, L"Small"}, {3, L"Medium"}, {4, L"Large"}});
-    int weight = slider(L"Weight", &s.weight, 0.5, 3);
-    p.rows[weight].lightHeavy = true;
-    int hides = toggle(L"Hide in full screen", &s.hidesInFullScreen), login = toggle(L"Open at login", nullptr);
-    p.sections.push_back({L"Boo", {size, weight, hides, login}, nullptr, 0});
-
-    int follow = toggle(L"Follow my cursor", &s.follows), wander = toggle(L"Wander around", &s.wanders, [&s] { return !s.follows; });
-    int side = slider(L"Area on each side", &s.sideArea, 0.05, 0.5, [&s] { return !s.follows && s.wanders; });
-    p.sections.push_back({L"Moving around", {follow, wander, side},
-                          L"Boo mostly keeps to this much of the screen on the left and right. Drag it anywhere else and it stays around there.", 1});
-
-    int after = choice(Kind::choice, L"Fall asleep after", &s.sleepAfterMinutes,
-                       {{1, L"1 minute"}, {5, L"5 minutes"}, {10, L"10 minutes"}, {15, L"15 minutes"}, {30, L"30 minutes"}, {0, L"Never"}});
-    int nap = choice(Kind::choice, L"Wake up after", &s.napMinutes,
-                     {{2, L"2\u20134 minutes"}, {5, L"5\u201310 minutes"}, {10, L"10\u201320 minutes"}, {20, L"20\u201340 minutes"}, {0, L"Only when I wake it"}}, sleeps);
-    int see = slider(L"See-through while asleep", &s.sleepSeeThrough, 0, 0.8, sleeps), webs = toggle(L"Gather cobwebs", &s.cobwebs, sleeps);
-    p.sections.push_back({L"When ignored", {after, nap, see, webs}, nullptr, 1});
-
-    int nudge = toggle(L"Nudge something after waking up", &s.nudges), inside = toggle(L"Buttons and text", &s.seesInside);
-    p.sections.push_back({L"Nudging", {nudge, inside},
-                          L"With this off, Boo nudges only windows and the edge of the screen. It sees where buttons and text are, not what they say.", 0});
+static SettingValues valuesOf(const Settings &s, bool login) {
+    return {double(s.scale), s.weight, double(s.hidesInFullScreen), double(login), double(s.follows), double(s.wanders), s.sideArea, double(s.sleepAfterMinutes),
+            double(s.napMinutes), s.sleepSeeThrough, double(s.cobwebs), double(s.nudges), double(s.seesInside)};
 }
 
-void makeFonts(Panel &p) {
-    for (HFONT f : {p.text, p.bold, p.fine}) if (f) DeleteObject(f);
-    auto font = [&](double size, int weight) {
-        return CreateFontW(-p.px(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    };
-    p.text = font(14, FW_NORMAL);
-    p.bold = font(14, FW_SEMIBOLD);
-    p.fine = font(12, FW_NORMAL);
+void SettingsBox::open(Settings &s) {
+    settings = &s;
+    login = OpenAtLogin::isOn();
+    if (window) { SetForegroundWindow(window); return; }
+    WNDCLASSEXW c{sizeof c};
+    c.lpfnWndProc = procedure;
+    c.hInstance = GetModuleHandleW(nullptr);
+    c.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    c.lpszClassName = L"BooSettings";
+    RegisterClassExW(&c);
+    before = GetForegroundWindow();
+    window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, c.lpszClassName, L"Boo Settings", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, c.hInstance, nullptr);
+    if (!window) return;
+    SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    moved();
 }
 
-/// Places everything and returns the size it needs.
-SIZE layout(Panel &p) {
-    const int margin = p.px(24), gap = p.px(20), wide = p.px(372), row = p.px(40);
-    int bottom[2] = {p.px(16), p.px(16)};
-    HDC dc = GetDC(p.window);
-    HGDIOBJ old = SelectObject(dc, p.fine);
-    for (auto &s : p.sections) {
-        int x = margin + s.column * (wide + gap), y = bottom[s.column];
-        s.titleArea = {x + p.px(2), y, x + wide, y + p.px(34)};
-        y += p.px(34);
-        s.card = {x, y, x + wide, y + row * int(s.rows.size())};
-        for (int r : s.rows) { p.rows[r].area = {x, y, x + wide, y + row}; y += row; }
-        if (s.note) {
-            s.noteArea = {x + p.px(2), y + p.px(8), x + wide - p.px(2), y + p.px(8)};
-            DrawTextW(dc, s.note, -1, &s.noteArea, DT_WORDBREAK | DT_CALCRECT);
-            s.noteArea.right = x + wide;                 // a pixel too few would clip the last letter
-            y = s.noteArea.bottom;
+void SettingsBox::close() {
+    if (!window) return;
+    if (unsaved) settings->save();
+    if (GetForegroundWindow() == window && IsWindow(before)) SetForegroundWindow(before);     // back to what you were doing
+    HWND old = window;
+    window = before = nullptr;
+    DestroyWindow(old);
+    picture.clear();
+    board = {};
+    drawn = 0;
+    shown = unsaved = pressedClose = false;
+    moved();
+}
+
+void SettingsBox::follow(BoxStyle s, const RECT &b, const RECT &a, int size) {
+    if (!window) return;
+    auto box = [](const RECT &r) { return Area{int(r.left), int(r.top), int(r.right), int(r.bottom)}; };
+    style = s;
+    body = box(b);
+    area = box(a);
+    k = size;
+    refresh();
+    if (shown) return;
+    shown = true;
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    SetForegroundWindow(window);
+}
+
+void SettingsBox::hide() {
+    if (!shown) return;
+    shown = false;
+    ShowWindow(window, SW_HIDE);
+}
+
+void SettingsBox::refresh() {
+    if (!window || !k) return;                                   // not placed yet
+    board.follow(valuesOf(*settings, login), style, body, area, k, lettering);
+    POINT place{board.x, board.y};
+    if (board.version != drawn) {
+        if (!picture.resize(board.art.w, board.art.h)) return;
+        std::copy(board.art.p.begin(), board.art.p.end(), picture.bits);
+        if (!picture.showIn(window, place, 255)) return;
+        drawn = board.version;
+    } else if (place.x != at.x || place.y != at.y) {
+        SetWindowPos(window, nullptr, place.x, place.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+    at = place;
+}
+
+void SettingsBox::take(std::optional<Board::Change> c) {
+    if (c) {
+        Settings &s = *settings;
+        const double v = c->value;
+        const bool on = v != 0;
+        switch (c->what) {
+        case Setting::size: s.scale = int(v); break;
+        case Setting::weight: s.weight = v; break;
+        case Setting::fullScreen: s.hidesInFullScreen = on; break;
+        case Setting::login:
+            if (!OpenAtLogin::set(on)) board.problem = "Windows didn't allow that.";
+            login = OpenAtLogin::isOn();
+            break;
+        case Setting::follows: s.follows = on; break;
+        case Setting::wanders: s.wanders = on; break;
+        case Setting::area: s.sideArea = v; break;
+        case Setting::sleepAfter: s.sleepAfterMinutes = int(v); break;
+        case Setting::nap: s.napMinutes = int(v); break;
+        case Setting::seeThrough: s.sleepSeeThrough = v; break;
+        case Setting::cobwebs: s.cobwebs = on; break;
+        case Setting::nudges: s.nudges = on; break;
+        case Setting::inside: s.seesInside = on; break;
         }
-        bottom[s.column] = y + p.px(12);
+        unsaved = !c->done;
+        if (c->done) s.save();
+        changed();
     }
-    SelectObject(dc, old);
-    ReleaseDC(p.window, dc);
-    return {2 * margin + 2 * wide + gap, std::max(bottom[0], bottom[1]) + p.px(12)};
+    refresh();
 }
 
-bool isOn(const Panel &p, const Row &r) { return r.flag ? *r.flag : p.login; }
-
-RECT segmentArea(const Panel &p, const Row &r, int i) {
-    int each = p.px(72), right = r.area.right - p.px(14), top = (r.area.top + r.area.bottom) / 2 - p.px(14);
-    int left = right - each * int(r.options.size()) + each * i;
-    return {left, top, left + each, top + p.px(28)};
-}
-/// From the middle of the knob at the lowest value to the middle at the highest.
-std::pair<int, int> sliderTrack(const Panel &p, const Row &r) {
-    int right = r.area.right - p.px(66), left = right - p.px(124);
-    return r.lightHeavy ? std::pair{left - p.px(24), right - p.px(48)} : std::pair{left, right};
+LRESULT CALLBACK SettingsBox::procedure(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    auto *self = reinterpret_cast<SettingsBox *>(GetWindowLongPtrW(w, GWLP_USERDATA));
+    return self && self->window == w ? self->handle(m, wp, lp) : DefWindowProcW(w, m, wp, lp);
 }
 
-void paint(Panel &p, HDC target) {
-    RECT all;
-    GetClientRect(p.window, &all);
-    if (all.right <= 0 || all.bottom <= 0) return;
-    const Theme &t = p.dark ? darkTheme : lightTheme;
-    BITMAPINFO info{};
-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), all.right, -all.bottom, 1, 32, BI_RGB};
-    void *bits = nullptr;
-    HDC dc = CreateCompatibleDC(target);
-    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap) { DeleteDC(dc); return; }
-    HGDIOBJ oldBitmap = SelectObject(dc, bitmap), oldFont = SelectObject(dc, p.text);
-    Painter a{static_cast<uint32_t *>(bits), all.right, all.bottom};
-    HBRUSH back = CreateSolidBrush(t.back);
-    FillRect(dc, &all, back);
-    DeleteObject(back);
-    GdiFlush();
-
-    // All shapes first, then all text, so the two ways of drawing don't take turns.
-    for (auto &s : p.sections) {
-        const RECT &c = s.card;
-        a.round(c.left, c.top, c.right - c.left, c.bottom - c.top, p.px(8), t.border);
-        a.round(c.left + 1, c.top + 1, c.right - c.left - 2, c.bottom - c.top - 2, p.px(8) - 1, t.card);
-        for (size_t i = 1; i < s.rows.size(); i++)
-            a.round(c.left + p.px(14), p.rows[s.rows[i]].area.top, c.right - c.left - p.px(28), 1, 0, t.border);
-    }
-    for (size_t i = 0; i < p.rows.size(); i++) {
-        Row &r = p.rows[i];
-        double strength = r.enabled() ? 1 : 0.4;
-        COLORREF accent = blend(t.card, t.accent, strength), track = blend(t.card, t.track, strength), knob = blend(t.card, t.knob, strength);
-        double mid = (r.area.top + r.area.bottom) / 2.0, u = p.unit;
-        if (p.showsFocus && int(i) == p.focus) {
-            a.round(r.area.left + 3 * u, r.area.top + 3 * u, r.area.right - r.area.left - 6 * u, r.area.bottom - r.area.top - 6 * u, 6 * u, t.accent);
-            a.round(r.area.left + 5 * u, r.area.top + 5 * u, r.area.right - r.area.left - 10 * u, r.area.bottom - r.area.top - 10 * u, 4 * u, t.card);
-        }
-        if (r.kind == Kind::toggle) {
-            bool on = isOn(p, r);
-            double x = r.area.right - 14 * u - 40 * u;
-            a.round(x, mid - 10 * u, 40 * u, 20 * u, 10 * u, on ? accent : track);
-            a.round(x + (on ? 23 : 3) * u, mid - 7 * u, 14 * u, 14 * u, 7 * u, knob);
-        } else if (r.kind == Kind::slider) {
-            auto [left, right] = sliderTrack(p, r);
-            double at = left + (right - left) * limited((*r.amount - r.lo) / (r.hi - r.lo), 0, 1);
-            a.round(left - 2 * u, mid - 2 * u, right - left + 4 * u, 4 * u, 2 * u, track);
-            a.round(left - 2 * u, mid - 2 * u, at - left + 4 * u, 4 * u, 2 * u, accent);
-            a.round(at - 9 * u, mid - 9 * u, 18 * u, 18 * u, 9 * u, blend(t.card, t.border, strength));
-            a.round(at - 8 * u, mid - 8 * u, 16 * u, 16 * u, 8 * u, knob);
-            a.round(at - 4.5 * u, mid - 4.5 * u, 9 * u, 9 * u, 4.5 * u, accent);
-        } else if (r.kind == Kind::segments) {
-            RECT first = segmentArea(p, r, 0), last = segmentArea(p, r, int(r.options.size()) - 1);
-            a.round(first.left, first.top, last.right - first.left, first.bottom - first.top, 6 * u, t.segment);
-            for (size_t k = 0; k < r.options.size(); k++)
-                if (r.options[k].first == *r.number) {
-                    RECT f = segmentArea(p, r, int(k));
-                    a.round(f.left + 2 * u, f.top + 2 * u, f.right - f.left - 4 * u, f.bottom - f.top - 4 * u, 5 * u, t.accent);
-                }
-        } else {
-            // two little chevrons
-            double x = r.area.right - 21 * u;
-            for (int k = 0; k <= 8; k++) {
-                double off = k * 0.5 * u;
-                a.round(x - off - 0.8 * u, mid - 6.5 * u + off * 0.9, 1.6 * u, 1.6 * u, u, blend(t.card, t.dim, strength));
-                a.round(x + off - 0.8 * u, mid - 6.5 * u + off * 0.9, 1.6 * u, 1.6 * u, u, blend(t.card, t.dim, strength));
-                a.round(x - off - 0.8 * u, mid + 5 * u - off * 0.9, 1.6 * u, 1.6 * u, u, blend(t.card, t.dim, strength));
-                a.round(x + off - 0.8 * u, mid + 5 * u - off * 0.9, 1.6 * u, 1.6 * u, u, blend(t.card, t.dim, strength));
-            }
-        }
-    }
-
-    SetBkMode(dc, TRANSPARENT);
-    auto write = [&](const wchar_t *s, RECT where, HFONT font, COLORREF c, UINT how) {
-        SelectObject(dc, font);
-        SetTextColor(dc, c);
-        DrawTextW(dc, s, -1, &where, how | DT_NOPREFIX);
-    };
-    const UINT line = DT_SINGLELINE | DT_VCENTER;
-    for (auto &s : p.sections) {
-        write(s.title, s.titleArea, p.bold, t.text, line);
-        if (s.note) write(s.note, s.noteArea, p.fine, t.dim, DT_WORDBREAK);
-    }
-    for (auto &r : p.rows) {
-        double strength = r.enabled() ? 1 : 0.4;
-        COLORREF text = blend(t.card, t.text, strength), dim = blend(t.card, t.dim, strength);
-        RECT where = r.area;
-        where.left += p.px(14);
-        where.right -= p.px(14);
-        bool failed = r.kind == Kind::toggle && !r.flag && p.loginFailed;
-        write(failed ? L"Open at login (Windows said no)" : r.label, where, p.text, text, line);
-        if (r.kind == Kind::slider) {
-            wchar_t percent[16];
-            swprintf(percent, 16, L"%d%%", int(std::round(*r.amount * 100)));
-            write(percent, where, p.text, dim, line | DT_RIGHT);
-            if (r.lightHeavy) {
-                auto [left, right] = sliderTrack(p, r);
-                write(L"Light", {left - p.px(60), where.top, left - p.px(13), where.bottom}, p.fine, dim, line | DT_RIGHT);
-                write(L"Heavy", {right + p.px(13), where.top, right + p.px(60), where.bottom}, p.fine, dim, line);
-            }
-        } else if (r.kind == Kind::segments) {
-            for (size_t k = 0; k < r.options.size(); k++)
-                write(r.options[k].second, segmentArea(p, r, int(k)), p.text,
-                      r.options[k].first == *r.number ? (p.dark ? RGB(24, 20, 40) : RGB(255, 255, 255)) : text, line | DT_CENTER);
-        } else if (r.kind == Kind::choice) {
-            RECT value = where;
-            value.right -= p.px(18);
-            const wchar_t *shown = nullptr;
-            for (auto &o : r.options) if (o.first == *r.number) shown = o.second;
-            wchar_t other[32];
-            if (!shown) { swprintf(other, 32, L"%d minutes", *r.number); shown = other; }
-            write(shown, value, p.text, text, line | DT_RIGHT);
-        }
-    }
-    BitBlt(target, 0, 0, all.right, all.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, oldFont);
-    SelectObject(dc, oldBitmap);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
-}
-
-void applied(Panel &p) {
-    p.unsaved = true;
-    InvalidateRect(p.window, nullptr, FALSE);
-    p.changed();
-}
-void keep(Panel &p) {
-    if (p.unsaved) p.s->save();
-    p.unsaved = false;
-}
-
-void flip(Panel &p, Row &r) {
-    if (r.flag) {
-        *r.flag = !*r.flag;
-        applied(p);
-        keep(p);
-        return;
-    }
-    bool want = !p.login;
-    p.loginFailed = !OpenAtLogin::set(want);
-    p.login = OpenAtLogin::isOn();
-    InvalidateRect(p.window, nullptr, FALSE);
-}
-
-void slideTo(Panel &p, Row &r, double value) {
-    value = limited(std::round(value * 100) / 100, r.lo, r.hi);
-    if (value == *r.amount) return;
-    *r.amount = value;
-    applied(p);
-}
-
-void pick(Panel &p, Row &r, int value) {
-    if (value == *r.number) return;
-    *r.number = value;
-    applied(p);
-    keep(p);
-}
-
-void openChoices(Panel &p, Row &r) {
-    HMENU menu = CreatePopupMenu();
-    for (size_t i = 0; i < r.options.size(); i++)
-        AppendMenuW(menu, MF_STRING | (r.options[i].first == *r.number ? MF_CHECKED : 0), i + 1, r.options[i].second);
-    POINT at{r.area.right - p.px(10), r.area.bottom - p.px(6)};
-    ClientToScreen(p.window, &at);
-    int chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_NONOTIFY, at.x, at.y, p.window, nullptr);
-    DestroyMenu(menu);
-    if (chosen && panel) pick(p, r, r.options[chosen - 1].first);
-}
-
-void press(Panel &p, int x, int y) {
-    p.showsFocus = false;
-    InvalidateRect(p.window, nullptr, FALSE);
-    for (size_t i = 0; i < p.rows.size(); i++) {
-        Row &r = p.rows[i];
-        if (!PtInRect(&r.area, {x, y}) || !r.enabled()) continue;
-        p.focus = int(i);
-        if (r.kind == Kind::toggle) return flip(p, r);
-        if (r.kind == Kind::choice) return openChoices(p, r);
-        if (r.kind == Kind::segments) {
-            for (size_t k = 0; k < r.options.size(); k++) {
-                RECT f = segmentArea(p, r, int(k));
-                if (PtInRect(&f, {x, y})) return pick(p, r, r.options[k].first);
-            }
-            return;
-        }
-        auto [left, right] = sliderTrack(p, r);
-        if (x < left - p.px(12) || x > right + p.px(12)) return;
-        p.dragging = int(i);
-        SetCapture(p.window);
-        slideTo(p, r, r.lo + (r.hi - r.lo) * (x - left) / double(right - left));
-        return;
-    }
-}
-
-void key(Panel &p, WPARAM k) {
-    Row &r = p.rows[p.focus];
-    if (k == VK_ESCAPE) { DestroyWindow(p.window); return; }
-    if (k == VK_TAB) {
-        int step = GetKeyState(VK_SHIFT) < 0 ? -1 : 1, count = int(p.rows.size());
-        if (p.showsFocus) do p.focus = (p.focus + step + count) % count; while (!p.rows[p.focus].enabled());
-        p.showsFocus = true;
-        InvalidateRect(p.window, nullptr, FALSE);
-        return;
-    }
-    int step = k == VK_LEFT || k == VK_DOWN ? -1 : k == VK_RIGHT || k == VK_UP ? 1 : 0;
-    bool act = k == VK_SPACE || k == VK_RETURN;
-    if ((!step && !act) || !r.enabled()) return;
-    p.showsFocus = true;
-    InvalidateRect(p.window, nullptr, FALSE);
-    if (r.kind == Kind::toggle && act) flip(p, r);
-    if (r.kind == Kind::choice && act) openChoices(p, r);
-    if (r.kind == Kind::slider && step) { slideTo(p, r, *r.amount + step * 0.05); keep(p); }
-    if (r.kind == Kind::segments && step) pick(p, r, std::clamp(*r.number + step, r.options.front().first, r.options.back().first));
-}
-
-void dressUp(Panel &p) {
-    p.dark = prefersDark();
-    BOOL dark = p.dark;
-    DwmSetWindowAttribute(p.window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
-    InvalidateRect(p.window, nullptr, FALSE);
-}
-
-void setUnit(Panel &p, UINT dpi) {
-    p.unit = dpi / 96.0;
-    makeFonts(p);
-}
-
-SIZE outerSize(Panel &p, UINT dpi) {
-    SIZE inner = layout(p);
-    RECT r{0, 0, inner.cx, inner.cy};
-    AdjustWindowRectExForDpi(&r, DWORD(GetWindowLongPtrW(p.window, GWL_STYLE)), FALSE, 0, dpi);
-    return {r.right - r.left, r.bottom - r.top};
-}
-
-LRESULT CALLBACK procedure(HWND w, UINT m, WPARAM wp, LPARAM lp) {
-    if (!panel || panel->window != w) return DefWindowProcW(w, m, wp, lp);
-    Panel &p = *panel;
+LRESULT SettingsBox::handle(UINT m, WPARAM wp, LPARAM lp) {
+    const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     switch (m) {
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(w, &ps);
-        paint(p, dc);
-        EndPaint(w, &ps);
+    case WM_LBUTTONDOWN:
+        SetForegroundWindow(window);
+        SetCapture(window);
+        pressedClose = board.isOverClose(x, y);
+        if (!pressedClose) take(board.press(x, y));
+        return 0;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, window, 0};
+        TrackMouseEvent(&e);
+        auto c = GetCapture() == window ? board.drag(x) : std::nullopt;
+        board.hover(x, y);
+        take(c);
         return 0;
     }
-    case WM_ERASEBKGND: return 1;
-    case WM_LBUTTONDOWN: press(p, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
-    case WM_MOUSEMOVE:
-        if (p.dragging >= 0) {
-            Row &r = p.rows[p.dragging];
-            auto [left, right] = sliderTrack(p, r);
-            slideTo(p, r, r.lo + (r.hi - r.lo) * (GET_X_LPARAM(lp) - left) / double(right - left));
+    case WM_MOUSELEAVE: board.hover(-1, -1); refresh(); return 0;
+    case WM_LBUTTONUP: {
+        const bool closes = pressedClose && board.isOverClose(x, y);
+        ReleaseCapture();
+        if (closes) close();
+        return 0;
+    }
+    case WM_CAPTURECHANGED: pressedClose = false; take(board.release()); return 0;
+    case WM_KEYDOWN:
+        switch (wp) {
+        case VK_ESCAPE: close(); break;
+        case VK_TAB: take(board.key(Board::Key::topic)); break;
+        case VK_LEFT: take(board.key(Board::Key::left)); break;
+        case VK_RIGHT: take(board.key(Board::Key::right)); break;
+        case VK_UP: take(board.key(Board::Key::up)); break;
+        case VK_DOWN: take(board.key(Board::Key::down)); break;
+        case VK_SPACE: case VK_RETURN: take(board.key(Board::Key::act)); break;
         }
         return 0;
-    case WM_LBUTTONUP: if (p.dragging >= 0) ReleaseCapture(); return 0;
-    case WM_CAPTURECHANGED: p.dragging = -1; keep(p); return 0;
-    case WM_KEYDOWN: key(p, wp); return 0;
-    case WM_ACTIVATE:
-        p.login = OpenAtLogin::isOn();
-        InvalidateRect(w, nullptr, FALSE);
-        return 0;
-    case WM_DPICHANGED: {
-        setUnit(p, LOWORD(wp));
-        SIZE size = outerSize(p, LOWORD(wp));
-        auto *r = reinterpret_cast<RECT *>(lp);
-        SetWindowPos(w, nullptr, r->left, r->top, size.cx, size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
-        InvalidateRect(w, nullptr, FALSE);
-        return 0;
+    case WM_ACTIVATE: login = OpenAtLogin::isOn(); refresh(); return 0;
+    case WM_CLOSE: close(); return 0;
     }
-    case WM_DESTROY:
-        keep(p);
-        for (HFONT f : {p.text, p.bold, p.fine}) DeleteObject(f);
-        delete panel;
-        panel = nullptr;
-        return 0;
-    }
-    return DefWindowProcW(w, m, wp, lp);
+    return DefWindowProcW(window, m, wp, lp);
 }
-
-} // namespace
-
-void SettingsWindow::show(Settings &settings, std::function<void()> changed) {
-    if (!panel) {
-        HINSTANCE app = GetModuleHandleW(nullptr);
-        WNDCLASSEXW c{sizeof c};
-        c.lpfnWndProc = procedure;
-        c.hInstance = app;
-        c.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-        c.hIcon = LoadIconW(app, MAKEINTRESOURCEW(1));
-        c.lpszClassName = L"BooSettings";
-        RegisterClassExW(&c);
-
-        POINT mouse{};
-        GetCursorPos(&mouse);
-        MONITORINFO info{sizeof info};
-        GetMonitorInfoW(MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST), &info);
-        const RECT &a = info.rcWork;
-        panel = new Panel;
-        panel->s = &settings;
-        panel->changed = std::move(changed);
-        panel->login = OpenAtLogin::isOn();
-        build(*panel);
-        panel->window = CreateWindowExW(0, L"BooSettings", L"Boo Settings", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                        (a.left + a.right) / 2, (a.top + a.bottom) / 2, 100, 100, nullptr, nullptr, app, nullptr);
-        if (!panel->window) { delete panel; panel = nullptr; return; }
-        UINT dpi = GetDpiForWindow(panel->window);
-        setUnit(*panel, dpi);
-        SIZE size = outerSize(*panel, dpi);
-        SetWindowPos(panel->window, nullptr, (a.left + a.right - size.cx) / 2, std::max<LONG>(a.top, (a.top + a.bottom - size.cy) / 2),
-                     size.cx, size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
-        dressUp(*panel);
-    }
-    ShowWindow(panel->window, IsIconic(panel->window) ? SW_RESTORE : SW_SHOW);
-    SetForegroundWindow(panel->window);
-}
-
-void SettingsWindow::refresh() { if (panel) dressUp(*panel); }

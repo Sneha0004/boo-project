@@ -134,3 +134,43 @@ private:
     size_t indexOf(int place) const;
     int nearest(int row, int x) const;
 };
+
+// MARK: Settings
+
+/// Everything the settings box can change. Each value is a number: a switch is 0 or 1.
+enum class Setting { size, weight, fullScreen, login, follows, wanders, area, sleepAfter, nap, seeThrough, cobwebs, nudges, inside };
+using SettingValues = std::array<double, 13>;
+
+/// The settings, in the same kind of box at Boo's head, one topic at a time.
+struct Board {
+    struct Change { Setting what; double value; bool done = true; };         // not done while a slider is still held
+    enum class Key { left, right, up, down, act, topic };
+    Art art;
+    int x = 0, y = 0;
+    uint32_t version = 0;                      // changes with the picture
+    bool asksForAccess = false;                // on the Mac, looking inside windows is macOS's to allow
+    std::string problem;                       // in the place of the note
+
+    void follow(const SettingValues &, BoxStyle, const Area &body, const Area &screen, int k, const Lettering &);
+    std::optional<Change> press(int x, int y);
+    std::optional<Change> drag(int x);
+    std::optional<Change> release();
+    void hover(int x, int y);
+    std::optional<Change> key(Key);
+    bool isOverClose(int x, int y) const;
+    void turnTo(int topic);
+    void redraw() { changed = true; }
+private:
+    struct Line { Setting what; Area area, control; int first = 0, last = 0; };                // of the slider's knob
+    SettingValues values{};
+    BoxStyle style = BoxStyle::bubble;
+    int k = 0, roomW = 0, roomH = 0, topic = 0, line = -1, held = -1;
+    bool mirrored = false, changed = true, overClose = false;
+    std::vector<Line> lines;
+    std::vector<Area> topics;
+    Area close;
+    void paint(const Lettering &);
+    bool isOn(Setting) const;                  // or does something else make it pointless?
+    std::optional<Change> set(Setting, double, bool done = true);
+    std::optional<Change> slide(const Line &, int x);
+};

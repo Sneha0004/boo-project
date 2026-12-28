@@ -15,7 +15,7 @@ namespace {
 BooHost host;
 std::unique_ptr<Ghost> ghost;
 Renderer renderer;
-BooSettings settings{3, 1.25, 0.15, 5, 5, 0.3, false, true, true, true};
+BooSettings settings{3, 1.25, 0.15, 5, 5, 0.3, false, true, true, true, true};
 Outfit outfit;
 std::string dialogStyle = "bubble";
 int wish = booNothing;
@@ -32,6 +32,8 @@ bool speechShown = false;
 Paper paper;
 Draft draft;
 bool writing = false, paperShown = false, refused = false;
+Board board;
+bool boarding = false, boardShown = false, opensAtLogin = false, canSeeInside = false, pressedClose = false;
 
 // MARK: The dialog box, as in menu.cpp
 
@@ -200,7 +202,7 @@ struct Menu {
     }
 } menu;
 
-void keepStill() { ghost->attend(menu.isOpen || writing); }
+void keepStill() { ghost->attend(menu.isOpen || writing || boarding); }
 
 void applySettings() {
     double scale = std::clamp(settings.scale, 2, 4);
@@ -361,6 +363,7 @@ void boo_menu_tick(int under, double now) { menu.now = now; if (menu.isOpen) men
 BooBox boo_box(int which) {
     if (which == booSpeech) return {speechShown, balloon.x, balloon.y, balloon.art.w, balloon.art.h, balloon.version, balloon.art.p.data()};
     if (which == booWriter) return {paperShown, paper.x, paper.y, paper.art.w, paper.art.h, paper.version, paper.art.p.data()};
+    if (which == booBoard) return {boardShown, board.x, board.y, board.art.w, board.art.h, board.version, board.art.p.data()};
     Box *b = boxOf(which);
     if (!b) return {};
     return {b->shown, b->area.left, b->area.top, b->area.right - b->area.left, b->area.bottom - b->area.top, b->version, b->pixels.data()};
@@ -389,6 +392,14 @@ void boo_mail_send(const char *id, const char *text) {
     ghost->poke();                                               // he took the message
 }
 void boo_speech_tick(BooRect inUse, BooArea body, BooArea screen, int k, double now) {
+    if (boarding) {
+        speechShown = false;
+        board.follow({double(settings.scale), settings.weight, double(settings.hidesInFullScreen), double(opensAtLogin), double(settings.follows), double(settings.wanders),
+                      settings.sideArea, settings.sleepAfterMinutes, settings.napMinutes, settings.sleepSeeThrough, double(settings.cobwebs), double(settings.nudges),
+                      double(canSeeInside)}, style(), area(body), area(screen), std::max(1, k), lettering);
+        boardShown = true;
+        return;
+    }
     if (writing) {                                               // one at a time: new messages wait
         speechShown = false;
         draft.note = refused ? notACode : draft.pairing ? courier.pairingNote() : courier.note();
@@ -402,7 +413,7 @@ void boo_speech_tick(BooRect inUse, BooArea body, BooArea screen, int k, double 
     balloon.follow(courier.words(), style(), area(body), area(screen), std::max(1, k), lettering);
     speechShown = true;
 }
-void boo_speech_hide(void) { speechShown = paperShown = false; }
+void boo_speech_hide(void) { speechShown = paperShown = boardShown = false; }
 void boo_speech_click(double now) { if (speechShown) courier.click(*ghost, now); }
 
 // MARK: A newer Boo
@@ -443,3 +454,66 @@ int boo_write_place_at(int x, int y) { return paperShown ? paper.placeAt(x, y) :
 int boo_write_beyond(int place, int rows) { return paperShown ? paper.beyond(place, rows) : place; }
 int boo_write_edge(int place, bool end) { return paperShown ? paper.edge(place, end) : place; }
 BooArea boo_write_caret(void) { return {paper.caret.left, paper.caret.top, paper.caret.right, paper.caret.bottom}; }
+
+// MARK: The settings, as in settings.cpp
+
+static int take(std::optional<Board::Change> c) {
+    if (!c) return booBoardNothing;
+    const double v = c->value;
+    const bool on = v != 0;
+    switch (c->what) {
+    case Setting::size: settings.scale = int(v); break;
+    case Setting::weight: settings.weight = v; break;
+    case Setting::fullScreen: settings.hidesInFullScreen = on; break;
+    case Setting::login: return booBoardLogin;
+    case Setting::follows: settings.follows = on; break;
+    case Setting::wanders: settings.wanders = on; break;
+    case Setting::area: settings.sideArea = v; break;
+    case Setting::sleepAfter: settings.sleepAfterMinutes = v; break;
+    case Setting::nap: settings.napMinutes = v; break;
+    case Setting::seeThrough: settings.sleepSeeThrough = v; break;
+    case Setting::cobwebs: settings.cobwebs = on; break;
+    case Setting::nudges: settings.nudges = on; break;
+    case Setting::inside: return booBoardAccess;
+    }
+    applySettings();
+    return c->done ? booBoardSave : booBoardNothing;
+}
+
+void boo_board_open(void) { boarding = true; board.asksForAccess = true; keepStill(); }
+void boo_board_close(void) {
+    uint32_t version = board.version;
+    boarding = boardShown = pressedClose = false;
+    board = {};
+    board.version = version;                                     // so the next picture counts as new
+    keepStill();
+}
+bool boo_board_is_open(void) { return boarding; }
+void boo_board_state(bool login, bool inside, const char *problem) {
+    opensAtLogin = login;
+    canSeeInside = inside;
+    board.problem = problem ? problem : "";
+    board.redraw();
+}
+void boo_board_hover(int x, int y) { board.hover(x, y); }
+int boo_board_press(int x, int y) {
+    pressedClose = board.isOverClose(x, y);
+    return pressedClose ? int(booBoardNothing) : take(board.press(x, y));
+}
+int boo_board_drag(int x) { return take(board.drag(x)); }
+int boo_board_release(int x, int y) {
+    if (std::exchange(pressedClose, false) && board.isOverClose(x, y)) return booBoardClose;
+    return take(board.release());
+}
+int boo_board_key(int key) {
+    switch (key) {
+    case booKeyEscape: return booBoardClose;
+    case booKeyUp: return take(board.key(Board::Key::up));
+    case booKeyDown: return take(board.key(Board::Key::down));
+    case booKeyLeft: return take(board.key(Board::Key::left));
+    case booKeyRight: return take(board.key(Board::Key::right));
+    case booKeyEnter: return take(board.key(Board::Key::act));
+    case booKeyTab: return take(board.key(Board::Key::topic));
+    }
+    return booBoardNothing;
+}

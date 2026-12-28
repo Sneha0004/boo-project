@@ -1,6 +1,6 @@
-import SwiftUI
+import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = UserDefaults.standard
     private let view = PixelView(frame: .zero)
     private var panel: FreePanel!           // shows the ghost, ignores the mouse
@@ -10,7 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var timer: Timer?
     private var menuTimer: Timer?
-    private var settingsWindow: NSWindow?
     private var unsent = ""                     // the message, while the box is for the pairing code
     private var lastTick = CACurrentMediaTime()
     private var lastTouchMove = 0.0
@@ -124,7 +123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             sleepAfterMinutes: settings.double(forKey: Setting.sleepAfter), napMinutes: settings.double(forKey: Setting.nap),
             sleepSeeThrough: settings.double(forKey: Setting.seeThrough),
             follows: settings.bool(forKey: Setting.follows), wanders: settings.bool(forKey: Setting.wanders),
-            cobwebs: settings.bool(forKey: Setting.cobwebs), nudges: settings.bool(forKey: Setting.nudges)))
+            cobwebs: settings.bool(forKey: Setting.cobwebs), nudges: settings.bool(forKey: Setting.nudges),
+            hidesInFullScreen: settings.bool(forKey: Setting.hidesInFullScreen)))
         boo_set_dialog_style(settings.string(forKey: Setting.dialogStyle))
 
         // Without .fullScreenAuxiliary, macOS itself keeps the ghost out of full-screen spaces.
@@ -148,6 +148,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settings.set(Int(s.scale), forKey: Setting.scale)
         settings.set(s.follows, forKey: Setting.follows)
         settings.set(s.wanders, forKey: Setting.wanders)
+        settings.set(s.weight, forKey: Setting.weight)
+        settings.set(s.sideArea, forKey: Setting.sideArea)
+        settings.set(Int(s.sleepAfterMinutes), forKey: Setting.sleepAfter)
+        settings.set(Int(s.napMinutes), forKey: Setting.nap)
+        settings.set(s.sleepSeeThrough, forKey: Setting.seeThrough)
+        settings.set(s.cobwebs, forKey: Setting.cobwebs)
+        settings.set(s.nudges, forKey: Setting.nudges)
+        settings.set(s.hidesInFullScreen, forKey: Setting.hidesInFullScreen)
         settings.set(String(cString: boo_dialog_style()), forKey: Setting.dialogStyle)
         for (slot, key) in Setting.outfit.enumerated() { settings.set(String(cString: boo_outfit(Int32(slot))), forKey: key) }
         isSaving = false
@@ -234,13 +242,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeBoxes() {
-        for box in [booMenu, booList, booPreview, booSpeech, booWriter] {
+        for box in [booMenu, booList, booPreview, booSpeech, booWriter, booBoard] {
             let view = BoxView(frame: .zero), panel = FreePanel(showing: view, level: box >= booSpeech ? .floating : .popUpMenu)
             panel.acceptsMouseMovedEvents = true
             panel.ignoresMouseEvents = false
-            panel.takesKeys = box == booMenu || box == booWriter
+            panel.takesKeys = box == booMenu || box == booWriter || box == booBoard
             if box == booWriter {
                 makeWriter(in: view)
+                boxes.append((panel, view, .max))
+                continue
+            }
+            if box == booBoard {
+                makeBoard(view)
                 boxes.append((panel, view, .max))
                 continue
             }
@@ -286,10 +299,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let here = screenHere else { return }
         let inUse = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? here
         speechDensity = here.backingScaleFactor
-        let wasShown = boo_box(Int32(booSpeech)).visible || boo_box(Int32(booWriter)).visible
+        let wasShown = [booSpeech, booWriter, booBoard].contains(where: { boo_box(Int32($0)).visible })
         boo_speech_tick(Host.rect(inUse.visibleFrame), area(body, speechDensity), area(here.visibleFrame, speechDensity),
                         boo_menu_pixel(speechDensity), now)
-        if wasShown || boo_box(Int32(booSpeech)).visible || boo_box(Int32(booWriter)).visible { showBoxes() }
+        if wasShown || ([booSpeech, booWriter, booBoard].contains(where: { boo_box(Int32($0)).visible })) { showBoxes() }
         guard boo_box(Int32(booWriter)).visible else { return }
         // Under the text cursor, so what macOS opens there lands in the right place.
         let c = boo_write_caret(), h = boxes[booWriter].view.bounds.height, d = speechDensity
@@ -362,25 +375,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         justClosedMenu = true
     }
 
-    // MARK: The settings window
+    // MARK: The settings box
 
-    // Built on demand and thrown away on close, so it costs nothing the rest of the time.
     private func showSettings() {
-        if settingsWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
-            window.title = "Boo Settings"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.center()
-            settingsWindow = window
+        if boo_write_is_open() { stopWriting() }
+        tellBoard()
+        boo_board_open()
+        tick()                                  // draws it, so there is something to give the keys to
+        let panel = boxes[booBoard].panel
+        panel.makeFirstResponder(boxes[booBoard].view)
+        panel.makeKey()
+    }
+
+    private func closeSettings() {
+        guard boo_board_is_open() else { return }
+        boo_board_close()
+        showBoxes()                             // gone, and the keys go back to the app you were in
+        tick()
+    }
+
+    private func tellBoard(_ problem: String? = nil) { boo_board_state(OpenAtLogin.isOn, Surroundings.canSeeInsideWindows, problem) }
+
+    private func makeBoard(_ view: BoxView) {
+        func pixels(_ p: CGPoint) -> (Int32, Int32) { (Int32(p.x * speechDensity), Int32(p.y * speechDensity)) }
+        view.onMove = { [weak self] p in let (x, y) = pixels(p); boo_board_hover(x, y); self?.tick() }
+        view.onPress = { [weak self] p, _ in
+            guard let self else { return }
+            boxes[booBoard].panel.makeKey()
+            tellBoard()                         // access may have been given meanwhile
+            let (x, y) = pixels(p)
+            boardActed(boo_board_press(x, y))
         }
-        NSApp.activate(ignoringOtherApps: true)
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        view.onDrag = { [weak self] p in self?.boardActed(boo_board_drag(pixels(p).0)) }
+        view.onClick = { [weak self] p in let (x, y) = pixels(p); self?.boardActed(boo_board_release(x, y)) }
+        view.onKey = { [weak self] key in self?.boardActed(boo_board_key(Int32(key))) }
+    }
+
+    private func boardActed(_ left: Int32) {
+        switch Int(left) {
+        case booBoardSave: saveChoices(); applySettings()       // the panels follow the full-screen one
+        case booBoardLogin: tellBoard(OpenAtLogin.set(!OpenAtLogin.isOn))
+        case booBoardAccess: Surroundings.askToSeeInsideWindows()
+        case booBoardClose: return closeSettings()
+        default: break
+        }
+        tick()
     }
 
     /// The restart would lose what was written but not sent.
     private func update() {
+        closeSettings()                         // so there is room to say how it goes
+        if writer.isPairing { stopWriting() }
         let words = writer.isPairing ? unsent : writer.string
         if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Updater.shared.say(booUnsent) } else { Updater.shared.start() }
     }
@@ -451,11 +496,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// What was written but not sent last time is still there.
     private func writeMessage() {
+        closeSettings()
         if writer.isPairing { stopWriting() }
         write()
     }
 
     private func askForPairing() {
+        closeSettings()
         guard !writer.isPairing else { return write() }
         if boo_write_is_open() { stopWriting() }
         unsent = writer.string
@@ -489,11 +536,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         showBoxes()                             // gone, and the keys go back to the app you were in
         tick()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        if window === settingsWindow { settingsWindow = nil }
     }
 }
 

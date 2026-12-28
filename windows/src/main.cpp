@@ -106,7 +106,7 @@ public:
     LRESULT handle(UINT, WPARAM, LPARAM);
     LRESULT handleTouch(UINT, WPARAM, LPARAM);
     void foregroundChanged();
-    void showSettings() { SettingsWindow::show(settings, [this] { applySettings(); tick(); }); }
+    void showSettings() { writer.close(); pairer.close(); board.open(settings); tick(); }
     void pair(const std::string &code) { post.pair(code); }
     void finish();
     Updater updater;
@@ -159,11 +159,13 @@ private:
     PixelMenu menu;
     Post post;
     Speech speech;
-    Writer writer, pairer{true};               // one at a time
+    Writer writer, pairer{true};               // of these three only one at a time
+    SettingsBox board;
+    bool hasBox() const { return writer.isOpen() || pairer.isOpen() || board.isOpen(); }
     void speak(double t);
     void update();
     void updateNews(UpdateNews);
-    void keepStill() { ghost->attend(menu.isOpen() || writer.isOpen() || pairer.isOpen()); }
+    void keepStill() { ghost->attend(menu.isOpen() || hasBox()); }
     void showMenu(bool besideBoo);
     std::vector<PixelMenu::Item> menuItems(PixelMenu::List);
     void dress();
@@ -244,7 +246,8 @@ bool App::start(HINSTANCE instance) {
     addTrayIcon();
     OpenAtLogin::repair();
     speech.clicked = [this] { post.courier.click(*ghost, now()); tick(); };
-    writer.changed = pairer.changed = [this] { keepStill(); tick(); };
+    board.changed = [this] { applySettings(); tick(); };
+    writer.changed = pairer.changed = board.moved = [this] { keepStill(); tick(); };
     pairer.check = [this](const std::wstring &code) { return std::string(post.pair(utf8(code)) ? "" : notACode); };
     writer.send = [this](const std::wstring &text) {
         post.send(text);
@@ -301,6 +304,7 @@ void App::finish() {
     menu.close();
     writer.close();
     pairer.close();
+    board.close();
     finished = true;
     post.stop();
     savePosition();
@@ -393,14 +397,14 @@ void App::hideIfFullScreen() {
     if (hide == isHiding) return;
     isHiding = hide;
     for (HWND w : {view, touch}) ShowWindow(w, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
-    if (hide) { speech.hide(); writer.hide(); pairer.hide(); }
+    if (hide) { speech.hide(); writer.hide(); pairer.hide(); board.hide(); }
     if (!hide) raise();
 }
 
 /// Other always-on-top windows may have come up since.
 void App::raise() {
     if (isHiding || menu.isOpen()) return;
-    for (HWND w : {view, touch, speech.handle(), writer.handle(), pairer.handle()}) if (w) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    for (HWND w : {view, touch, speech.handle(), writer.handle(), pairer.handle(), board.handle()}) if (w) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 void App::foregroundChanged() {
@@ -599,9 +603,9 @@ void App::run(int command) {
     case cmdTwirl: ghost->wake(); ghost->twirl(); break;
     case cmdSleep: if (ghost->isAsleep()) ghost->wake(); else ghost->sleep(); break;
     case cmdCome: ghost->come(mouse()); break;
-    case cmdSend: pairer.close(); writer.open(); break;
-    case cmdPair: writer.close(); pairer.open(wide(post.courier.box.code)); break;
-    case cmdUpdate: update(); break;
+    case cmdSend: pairer.close(); board.close(); writer.open(); break;
+    case cmdPair: writer.close(); board.close(); pairer.open(wide(post.courier.box.code)); break;
+    case cmdUpdate: pairer.close(); board.close(); update(); break;            // so there is room to say how it goes
     case cmdRepeat: post.courier.repeat(); break;
     case cmdFollow: settings.follows = !settings.follows; break;
     case cmdWander: settings.wanders = !settings.wanders; break;
@@ -617,7 +621,6 @@ void App::run(int command) {
     } else if (command >= cmdFollow) {
         settings.save();
         applySettings();
-        SettingsWindow::refresh();
     }
     tick();
 }
@@ -632,8 +635,9 @@ void App::speak(double t) {
     POINT from = unflip({b.minX(), b.maxY()}), to = unflip({b.maxX(), b.minY()});
     RECT body{from.x, from.y, to.x, to.y};
     BoxStyle style = styleNamed(settings.box);
-    if (writer.isOpen() || pairer.isOpen()) {                    // one at a time: new messages wait
+    if (hasBox()) {                                              // one at a time: new messages wait
         speech.hide();
+        if (board.isOpen()) return board.follow(style, body, here.rcWork, menuPixel(ghost->unit));
         const bool pairing = pairer.isOpen();
         return (pairing ? pairer : writer).follow(pairing ? post.courier.pairingNote() : post.courier.note(), style, body, here.rcWork, menuPixel(ghost->unit));
     }
@@ -713,7 +717,6 @@ LRESULT App::handle(UINT m, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE: case WM_DPICHANGED: displaysChanged(); return 0;
     case WM_SETTINGCHANGE:
         if (wp == SPI_SETWORKAREA) displaysChanged();
-        SettingsWindow::refresh();
         return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wp) finish(); return 0;

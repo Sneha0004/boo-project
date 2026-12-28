@@ -98,6 +98,7 @@ final class BoxView: PixelView {
         case 123: onKey(booKeyLeft)
         case 124: onKey(booKeyRight)
         case 36, 49, 76: onKey(booKeyEnter)         // return, space, enter
+        case 48: onKey(booKeyTab)
         default: break
         }
     }
