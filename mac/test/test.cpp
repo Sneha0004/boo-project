@@ -218,7 +218,7 @@ int main(int count, char **args) {
     run(2.5); CHECK(boo_box(booSpeech).visible); save("read"); run(6); CHECK(!boo_box(booSpeech).visible);   // "Your message was read", for a moment
     // Writing: a box in the same style at his head. Three lines fit; from the fourth on it gets taller, not wider.
     auto write = [&](const std::string &s, int anchor = -1, int caret = -1) { int n = int(s.size()); boo_write_draft(s.c_str(), anchor < 0 ? n : anchor, caret < 0 ? n : caret, true); run(0.1); return boo_box(booWriter); };
-    boo_write_open(); run(0.1); BooBox w = boo_box(booWriter); CHECK(w.visible && inside(w)); int empty = w.h, wide = w.w; v = w.version;
+    boo_write_open(false); run(0.1); BooBox w = boo_box(booWriter); CHECK(w.visible && inside(w)); int empty = w.h, wide = w.w; v = w.version;
     run(1); CHECK(boo_box(booWriter).version == v);              // nothing is drawn twice
     w = write("one\ntwo\nthree"); CHECK(w.h == empty && w.w == wide);
     w = write("one\ntwo\nthree\nfour"); CHECK(w.h > empty && w.h < empty + 30 && w.w == wide && inside(w)); save("writing");
@@ -239,7 +239,14 @@ int main(int count, char **args) {
     double wasX; boo_position(&wasX, &y); boo_mail_received(R"({"type":"message","message":{"id":"m-3","text":"are you there?","at":7}})");
     run(10); boo_position(&x, &y); CHECK(std::fabs(x - wasX) < 5 && !boo_box(booSpeech).visible && boo_box(booWriter).h > empty);
     boo_write_close(); CHECK(!boo_box(booWriter).visible); run(7); CHECK(boo_box(booSpeech).visible); boo_speech_click(t); run(8);
-    boo_write_open(); run(0.1); CHECK(boo_box(booWriter).visible && boo_box(booWriter).h == empty); boo_write_close(); run(0.1);
+    boo_write_open(false); run(0.1); CHECK(boo_box(booWriter).visible && boo_box(booWriter).h == empty); boo_write_close(); run(0.1);
+
+    // The pairing code goes in the same box, with a few words above it. A wrong one is refused until it changes.
+    boo_write_open(true); w = write("https://boo.example.workers.dev#abcdefghijklmnopqrstuvwxyz0123456789"); CHECK(w.visible && inside(w) && w.w == wide && w.h > empty); save("pairing-bubble");
+    c = boo_write_caret(); CHECK(boo_write_place_at(c.left, (c.top + c.bottom) / 2) == 68);
+    v = w.version; boo_write_refuse(); run(0.1); CHECK(boo_box(booWriter).version != v); save("pairing-refused"); v = boo_box(booWriter).version;
+    write(""); CHECK(boo_box(booWriter).version != v); boo_set_dialog_style("bat"); run(0.1); CHECK(inside(boo_box(booWriter))); save("pairing-bat"); boo_set_dialog_style("bubble");
+    boo_write_close(); run(0.1); boo_write_open(false); run(0.1); CHECK(boo_box(booWriter).h == empty); boo_write_close(); run(0.1);
 
     CHECK(boo_mail_pair("") && !boo_mail_pairing().valid); boo_mail_state(booAlone); run(8);
 

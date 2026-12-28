@@ -77,7 +77,7 @@ void Writer::refresh() {
 void Writer::follow(const std::string &note, BoxStyle s, const RECT &b, const RECT &a, int size) {
     if (!window) return;
     auto box = [](const RECT &r) { return Area{int(r.left), int(r.top), int(r.right), int(r.bottom)}; };
-    draft.note = note;
+    draft.note = problem.empty() ? note : problem;
     style = s;
     body = box(b);
     area = box(a);
@@ -111,7 +111,7 @@ void Writer::open() {
     c.lpszClassName = L"BooWriter";
     RegisterClassExW(&c);
     before = GetForegroundWindow();
-    window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, c.lpszClassName, L"Send a Message", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, c.hInstance, nullptr);
+    window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, c.lpszClassName, draft.pairing ? L"Pairing" : L"Send a Message", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, c.hInstance, nullptr);
     if (!window) return;
     SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     field = CreateWindowExW(0, L"RICHEDIT50W", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_NOHIDESEL,
@@ -135,6 +135,12 @@ void Writer::open() {
     changed();
 }
 
+void Writer::open(const std::wstring &start) {
+    if (!window) kept = start;
+    open();
+    if (window) select(0, int(content().size()));
+}
+
 void Writer::close() {
     if (!window) return;
     kept = content();
@@ -147,7 +153,8 @@ void Writer::close() {
     DestroyWindow(old);
     picture.clear();
     paper = {};
-    draft = {};
+    draft = {.pairing = draft.pairing};
+    problem.clear();
     area = {};
     drawn = 0;
     shown = selecting = false;
@@ -158,17 +165,20 @@ void Writer::close() {
 void Writer::submit() {
     std::wstring s = content();
     size_t a = s.find_first_not_of(L" \t\n"), b = s.find_last_not_of(L" \t\n");
-    if (a == std::wstring::npos) return;
+    if (a == std::wstring::npos && !draft.pairing) return;
+    s = a == std::wstring::npos ? L"" : s.substr(a, b - a + 1);
+    problem = check(s);
+    if (!problem.empty()) { draft.note = problem; return refresh(); }
     close();
     kept.clear();
-    send(s.substr(a, b - a + 1));
+    send(s);
 }
 
 /// The keys that depend on where the lines end. The field does all others.
 bool Writer::key(WPARAM code) {
     const bool shift = GetKeyState(VK_SHIFT) < 0, control = GetKeyState(VK_CONTROL) < 0;
     if (code == VK_ESCAPE) { close(); return true; }
-    if (code == VK_RETURN && !shift) { submit(); return true; }
+    if (code == VK_RETURN && (!shift || draft.pairing)) { submit(); return true; }
     if (control || (code != VK_UP && code != VK_DOWN && code != VK_HOME && code != VK_END)) return false;
     refresh();
     int to = code == VK_UP ? paper.beyond(draft.caret, -1) : code == VK_DOWN ? paper.beyond(draft.caret, 1) : paper.edge(draft.caret, code == VK_END);
@@ -180,7 +190,7 @@ LRESULT CALLBACK Writer::fieldProcedure(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     auto *self = reinterpret_cast<Writer *>(GetWindowLongPtrW(w, GWLP_USERDATA));
     if (!self || self->field != w) return DefWindowProcW(w, m, wp, lp);
     if (m == WM_KEYDOWN && self->key(wp)) return 0;
-    if (m == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27) && GetKeyState(VK_SHIFT) >= 0) return 0;
+    if (m == WM_CHAR && (wp == L'\r' || wp == L'\n' || wp == 27) && (GetKeyState(VK_SHIFT) >= 0 || self->draft.pairing)) return 0;
     if (m == WM_CHAR && wp == L' ') SendMessageW(w, EM_STOPGROUPTYPING, 0, 0);        // undo goes back a word, not the whole message
     WNDPROC original = self->original;
     LRESULT result = CallWindowProcW(original, w, m, wp, lp);
@@ -196,7 +206,11 @@ LRESULT CALLBACK Writer::procedure(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 LRESULT Writer::handle(UINT m, WPARAM wp, LPARAM lp) {
     const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     switch (m) {
-    case WM_COMMAND: if (HIWORD(wp) == EN_CHANGE) awaken(); return 0;
+    case WM_COMMAND:
+        if (HIWORD(wp) != EN_CHANGE) return 0;
+        awaken();
+        if (!problem.empty()) { problem.clear(); changed(); }
+        return 0;
     case WM_NOTIFY: if (reinterpret_cast<NMHDR *>(lp)->code == EN_SELCHANGE) awaken(); return 0;
     case WM_TIMER: draft.showsCaret = !draft.showsCaret; refresh(); return 0;
     case WM_SETFOCUS: SetFocus(field); return 0;

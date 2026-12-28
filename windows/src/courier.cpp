@@ -70,6 +70,8 @@ std::string Courier::note() const {
     return state == State::online ? "" : describe();
 }
 
+std::string Courier::pairingNote() const { return state == State::connecting ? "Not connected right now" : describe(); }
+
 bool Courier::isWaiting(const std::string &id) const {
     return std::any_of(box.inbox.begin(), box.inbox.end(), [&](auto &m) { return m.id == id; });
 }

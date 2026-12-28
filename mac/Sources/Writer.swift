@@ -1,11 +1,12 @@
 import AppKit
 
-/// Writing a message in Boo's own box. The box is drawn by the shared code; this is the text field behind it,
+/// Writing a message or the pairing code in Boo's own box. The box is drawn by the shared code; this is the text field behind it,
 /// which nobody sees. It does the typing, undo, copying, Hindi and emoji. Counterpart of writer.cpp.
 final class Writer: NSTextView {
     var onChange: () -> Void = {}
     var onSend: (String) -> Void = { _ in }
     var onClose: () -> Void = {}
+    var isPairing = false
     private(set) var anchor = 0, caret = 0
     private var isBlinkedOut = false
     private var blink: Timer?
@@ -109,7 +110,7 @@ final class Writer: NSTextView {
         // Return sends. With Shift or Option it starts a new line. While a Hindi word is being put together it's the keyboard's.
         if !hasMarkedText(), event.keyCode == 36 || event.keyCode == 76 {
             let flags = event.modifierFlags
-            return flags.contains(.shift) || flags.contains(.option) ? insertText("\n", replacementRange: selectedRange()) : submit()
+            return !isPairing && (flags.contains(.shift) || flags.contains(.option)) ? insertText("\n", replacementRange: selectedRange()) : submit()
         }
         super.keyDown(with: event)
     }
@@ -133,7 +134,7 @@ final class Writer: NSTextView {
 
     func submit() {
         let words = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !words.isEmpty { onSend(words) }
+        if !words.isEmpty || isPairing { onSend(words) }
     }
 
     override func cancelOperation(_ sender: Any?) { onClose() }

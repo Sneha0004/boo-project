@@ -31,7 +31,7 @@ Balloon balloon;
 bool speechShown = false;
 Paper paper;
 Draft draft;
-bool writing = false, paperShown = false;
+bool writing = false, paperShown = false, refused = false;
 
 // MARK: The dialog box, as in menu.cpp
 
@@ -391,7 +391,7 @@ void boo_mail_send(const char *id, const char *text) {
 void boo_speech_tick(BooRect inUse, BooArea body, BooArea screen, int k, double now) {
     if (writing) {                                               // one at a time: new messages wait
         speechShown = false;
-        draft.note = courier.note();
+        draft.note = refused ? notACode : draft.pairing ? courier.pairingNote() : courier.note();
         paper.follow(draft, style(), area(body), area(screen), std::max(1, k), lettering);
         paperShown = true;
         return;
@@ -419,10 +419,11 @@ void boo_say(int news) { courier.announce(say(UpdateNews(std::clamp(news, int(bo
 
 // MARK: Writing, as in writer.cpp
 
-void boo_write_open(void) { writing = true; keepStill(); }
+void boo_write_open(bool pairing) { writing = true; draft.pairing = pairing; keepStill(); }
+void boo_write_refuse(void) { refused = true; }
 void boo_write_close(void) {
     uint32_t version = paper.version;
-    writing = paperShown = false;
+    writing = paperShown = refused = false;
     paper = {};
     paper.version = version;                                     // so the next picture counts as new
     draft = {};
@@ -430,6 +431,7 @@ void boo_write_close(void) {
 }
 bool boo_write_is_open(void) { return writing; }
 void boo_write_draft(const char *text, int anchor, int caret, bool showsCaret) {
+    if (draft.text != (text ? text : "")) refused = false;
     draft.text = text ? text : "";
     draft.anchor = anchor;
     draft.caret = caret;

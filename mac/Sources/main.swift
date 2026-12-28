@@ -11,8 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var timer: Timer?
     private var menuTimer: Timer?
     private var settingsWindow: NSWindow?
-    private var promptWindow: NSWindow?
-    private var prompt: Prompt?
+    private var unsent = ""                     // the message, while the box is for the pairing code
     private var lastTick = CACurrentMediaTime()
     private var lastTouchMove = 0.0
     private var isAway = false
@@ -81,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         applySettings()                 // again, now that there are panels to apply them to
         panel.orderFrontRegardless()
         touchPanel.orderFrontRegardless()
-        Mail.shared.onNews = { [weak self] in self?.prompt?.refresh(); self?.tick() }
+        Mail.shared.onNews = { [weak self] in self?.tick() }
         Mail.shared.start()
         Updater.shared.onNews = { [weak self] in self?.tick() }
         if CommandLine.arguments.contains("--updated") { boo_say(Int32(booUpdated)) }
@@ -382,8 +381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// The restart would lose what was written but not sent.
     private func update() {
-        let unsent = !writer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if unsent { Updater.shared.say(booUnsent) } else { Updater.shared.start() }
+        let words = writer.isPairing ? unsent : writer.string
+        if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Updater.shared.say(booUnsent) } else { Updater.shared.start() }
     }
 
     // MARK: Writing and pairing
@@ -438,6 +437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         writer.onClose = { [weak self] in self?.stopWriting() }
         writer.onSend = { [weak self] text in
             guard let self else { return }
+            if writer.isPairing {
+                if Mail.shared.pair(text) { stopWriting() } else { boo_write_refuse(); tick() }
+                return
+            }
             stopWriting()
             writer.string = ""
             writer.select(0, 0)
@@ -448,7 +451,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// What was written but not sent last time is still there.
     private func writeMessage() {
-        boo_write_open()
+        if writer.isPairing { stopWriting() }
+        write()
+    }
+
+    private func askForPairing() {
+        guard !writer.isPairing else { return write() }
+        if boo_write_is_open() { stopWriting() }
+        unsent = writer.string
+        writer.isPairing = true
+        writer.string = String(cString: boo_mail_code())
+        writer.undoManager?.removeAllActions()
+        writer.select(0, (writer.string as NSString).length)
+        write()
+    }
+
+    private func write() {
+        boo_write_open(writer.isPairing)
         writer.tell()
         tick()                                  // draws the box, so there is something to give the keys to
         let panel = boxes[booWriter].panel
@@ -460,35 +479,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func stopWriting() {
         writer.rest()
         boo_write_close()
+        if writer.isPairing {                   // the message comes back
+            writer.isPairing = false
+            writer.string = unsent
+            unsent = ""
+            writer.undoManager?.removeAllActions()
+            let end = (writer.string as NSString).length
+            writer.select(end, end)
+        }
         showBoxes()                             // gone, and the keys go back to the app you were in
         tick()
-    }
-
-    private func askForPairing() {
-        show(Prompt(title: "Pairing", note: "Two Boos with the same code can send each other messages. Anyone who has the code can read and send them too, so share it only with your person. Empty it to stop.",
-                    button: "Save", start: String(cString: boo_mail_code()), mayBeEmpty: true, describe: { String(cString: boo_mail_describe()) }) { code in
-            Mail.shared.pair(code) ? nil : "That isn\u{2019}t a pairing code"
-        })
-    }
-
-    private func show(_ new: Prompt) {
-        promptWindow?.close()
-        prompt = new
-        let window = NSWindow(contentViewController: NSHostingController(rootView: PromptView(prompt: new, close: { [weak self] in self?.promptWindow?.close() })))
-        window.title = new.title
-        window.styleMask = [.titled, .closable]
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.center()
-        promptWindow = window
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === settingsWindow { settingsWindow = nil }
-        if window === promptWindow { promptWindow = nil; prompt = nil }
     }
 }
 

@@ -5,6 +5,7 @@
 #include "ghost.h"
 #include "mailbox.h"
 
+inline const char notACode[] = "That isn't a pairing code";
 /// A pairing code is the server's address and the shared key: https://boo.example.workers.dev#key
 struct Pairing {
     std::string host;
@@ -31,6 +32,7 @@ public:
     const char *describe() const;
     /// What to know while writing, if anything. He keeps new messages until the writing is done.
     std::string note() const;
+    std::string pairingNote() const;           // under the pairing code
 
     /// Decides what Boo says now, if anything. `area` is the screen being used, y up.
     void tick(Ghost &, const Rect &area, double now);

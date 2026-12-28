@@ -493,11 +493,17 @@ void Paper::paint(const Lettering &other) {
     const int edges = 30 * bigPixel(k), room = std::min(150 * k, std::max(40 * k, roomW - edges));
     sheet = arrange(draft.text, room, k, light, other);
 
+    // What the code is for goes above it.
+    Art intro;
+    if (draft.pairing) intro = lay("Both Boos need the same code. Anyone who has it can read and send your messages, so share it only with your person. Empty it to stop.",
+                                   room, 63 * k, k, dim, other);
+    const int over = intro.h ? intro.h + 4 * k : 0;
+
     // Three lines to begin with. From the fourth on the box grows, and past ten the text scrolls.
     Art note;
     if (!draft.note.empty()) note = lay(draft.note, room, 27 * k, k, 0xffff8fab, other);
-    const int under = 3 * k + 9 * k + (note.h ? note.h + k : 0);
-    const int least = 27 * k, most = std::max(least, std::min(90 * k, roomH - edges - under)), tall = std::clamp(sheet.height(), least, most);
+    const int under = 3 * k + 9 * k + (note.h ? note.h + k : 0), others = over + under;
+    const int least = 27 * k, most = std::max(least, std::min(90 * k, roomH - edges - others)), tall = std::clamp(sheet.height(), least, most);
     mayGrow = most - tall;
     const size_t at = indexOf(draft.caret);
     const Sheet::Spot spot = sheet.spots[at];
@@ -506,9 +512,10 @@ void Paper::paint(const Lettering &other) {
     scroll = std::clamp(scroll, 0, std::max(0, sheet.height() - tall));
 
     int left, top, innerW, innerH;
-    art = spread(small(style, room + 4 * k + (bubble ? 9 * bigPixel(k) : 0), tall + under + 2 * k, k), style, mirrored, left, top, innerW, innerH);
+    art = spread(small(style, room + 4 * k + (bubble ? 9 * bigPixel(k) : 0), tall + others + 2 * k, k), style, mirrored, left, top, innerW, innerH);
     textLeft = bubble ? left + 2 * k : left + (innerW - room) / 2;
-    textTop = top + (innerH - tall - under) / 2;
+    textTop = top + (innerH - tall - others) / 2 + over;
+    if (intro.h) stamp(art, intro, textLeft, textTop - over, {0, 0, art.w, art.h});
     const Area page{textLeft - 2 * k, textTop, textLeft + room + 2 * k, textTop + tall};
     auto fill = [&](Area a, uint32_t c) {
         a = {std::max(a.left, page.left), std::max(a.top, page.top), std::min(a.right, page.right), std::min(a.bottom, page.bottom)};
@@ -521,7 +528,7 @@ void Paper::paint(const Lettering &other) {
         int a = r == sheet.spots[from].row ? sheet.spots[from].x : 0, z = r == sheet.spots[to].row ? sheet.spots[to].x : line.w + 2 * k, y0 = textTop + line.top - scroll;
         fill({textLeft + a - k, y0, textLeft + z, y0 + line.h}, 0xff6a5a80);
     }
-    if (draft.text.empty()) stamp(art, lay("Write something...", room, 9 * k, k, 0xff74687a, other), textLeft, textTop, page);
+    if (draft.text.empty()) stamp(art, lay(draft.pairing ? "Paste the code here..." : "Write something...", room, 9 * k, k, 0xff74687a, other), textLeft, textTop, page);
     else stamp(art, drawn(sheet, k, light), textLeft, textTop - scroll, page);
     const int caretTop = textTop + row.top - scroll + (row.h - 9 * k) / 2, caretX = textLeft + std::min(spot.x, room + k) - k;
     caret = {caretX, caretTop, caretX + k, caretTop + 9 * k};
@@ -529,8 +536,8 @@ void Paper::paint(const Lettering &other) {
 
     int y0 = textTop + tall + 3 * k;
     if (note.h) { stamp(art, note, textLeft, y0, {0, 0, art.w, art.h}); y0 += note.h + k; }
-    const bool ready = draft.text.find_first_not_of(" \n\t") != std::string::npos;
-    Art first = lay("Enter to send", room, 9 * k, k, ready && hot == Button::send ? 0xffffffff : ready ? light : 0xff74687a, other);
+    const bool ready = draft.pairing || draft.text.find_first_not_of(" \n\t") != std::string::npos;
+    Art first = lay(draft.pairing ? "Enter to save" : "Enter to send", room, 9 * k, k, ready && hot == Button::send ? 0xffffffff : ready ? light : 0xff74687a, other);
     Art last = lay("Esc to close", room, 9 * k, k, hot == Button::close ? 0xffffffff : dim, other);
     stamp(art, first, textLeft, y0, {0, 0, art.w, art.h});
     stamp(art, last, textLeft + room - last.w, y0, {0, 0, art.w, art.h});

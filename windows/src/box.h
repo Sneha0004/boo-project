@@ -102,10 +102,11 @@ struct Draft {
     std::string text, note;                    // the note is small print Boo adds
     int anchor = 0, caret = 0;
     bool showsCaret = true;                    // it blinks
+    bool pairing = false;                      // it's the pairing code, not a message
     bool operator==(const Draft &) const = default;
 };
 
-/// The box a message is written in, at Boo's head: its picture, its place, and what's where in it.
+/// The box a message or the pairing code is written in, at Boo's head: its picture, its place, and what's where in it.
 /// The keys are up to each system's own text field, which nobody sees.
 struct Paper {
     enum class Button { none, send, close };

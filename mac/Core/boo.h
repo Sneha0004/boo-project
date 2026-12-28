@@ -106,10 +106,11 @@ const char *boo_update_offer(void);                         // where on the page
 BooUpdate boo_update_read(const char *json);                 // latest.json; good until the next call
 void boo_say(int news);
 
-// Writing a message, in the same kind of box. A text field nobody sees does the typing; places in the text are
+// Writing a message or the pairing code, in the same kind of box. A text field nobody sees does the typing; places in the text are
 // counted in UTF-16, like NSString does. boo_speech_tick puts the box at Boo's head and draws what changed.
 enum { booNoButton, booSendButton, booCloseButton };
-void boo_write_open(void);
+void boo_write_open(bool pairing);                           // for the pairing code, or a message
+void boo_write_refuse(void);                                 // that wasn't a pairing code: says so until it changes
 void boo_write_close(void);
 bool boo_write_is_open(void);
 /// `anchor` to `caret` is selected, and `caret` is the end that moves.

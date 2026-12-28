@@ -9,7 +9,6 @@
 #include "menu.h"
 #include "post.h"
 #include "profile.h"
-#include "prompt.h"
 #include "speech.h"
 #include "updater.h"
 #include "picture.h"
@@ -160,12 +159,11 @@ private:
     PixelMenu menu;
     Post post;
     Speech speech;
-    Writer writer;
+    Writer writer, pairer{true};               // one at a time
     void speak(double t);
-    void askForPairing();
     void update();
     void updateNews(UpdateNews);
-    void keepStill() { ghost->attend(menu.isOpen() || writer.isOpen()); }
+    void keepStill() { ghost->attend(menu.isOpen() || writer.isOpen() || pairer.isOpen()); }
     void showMenu(bool besideBoo);
     std::vector<PixelMenu::Item> menuItems(PixelMenu::List);
     void dress();
@@ -246,7 +244,8 @@ bool App::start(HINSTANCE instance) {
     addTrayIcon();
     OpenAtLogin::repair();
     speech.clicked = [this] { post.courier.click(*ghost, now()); tick(); };
-    writer.changed = [this] { keepStill(); tick(); };
+    writer.changed = pairer.changed = [this] { keepStill(); tick(); };
+    pairer.check = [this](const std::wstring &code) { return std::string(post.pair(utf8(code)) ? "" : notACode); };
     writer.send = [this](const std::wstring &text) {
         post.send(text);
         ghost->wake();
@@ -301,6 +300,7 @@ void App::finish() {
     if (finished || !ghost) return;
     menu.close();
     writer.close();
+    pairer.close();
     finished = true;
     post.stop();
     savePosition();
@@ -393,14 +393,14 @@ void App::hideIfFullScreen() {
     if (hide == isHiding) return;
     isHiding = hide;
     for (HWND w : {view, touch}) ShowWindow(w, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
-    if (hide) { speech.hide(); writer.hide(); }
+    if (hide) { speech.hide(); writer.hide(); pairer.hide(); }
     if (!hide) raise();
 }
 
 /// Other always-on-top windows may have come up since.
 void App::raise() {
     if (isHiding || menu.isOpen()) return;
-    for (HWND w : {view, touch, speech.handle(), writer.handle()}) if (w) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    for (HWND w : {view, touch, speech.handle(), writer.handle(), pairer.handle()}) if (w) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 void App::foregroundChanged() {
@@ -599,8 +599,8 @@ void App::run(int command) {
     case cmdTwirl: ghost->wake(); ghost->twirl(); break;
     case cmdSleep: if (ghost->isAsleep()) ghost->wake(); else ghost->sleep(); break;
     case cmdCome: ghost->come(mouse()); break;
-    case cmdSend: writer.open(); break;
-    case cmdPair: return askForPairing();
+    case cmdSend: pairer.close(); writer.open(); break;
+    case cmdPair: writer.close(); pairer.open(wide(post.courier.box.code)); break;
     case cmdUpdate: update(); break;
     case cmdRepeat: post.courier.repeat(); break;
     case cmdFollow: settings.follows = !settings.follows; break;
@@ -632,9 +632,10 @@ void App::speak(double t) {
     POINT from = unflip({b.minX(), b.maxY()}), to = unflip({b.maxX(), b.minY()});
     RECT body{from.x, from.y, to.x, to.y};
     BoxStyle style = styleNamed(settings.box);
-    if (writer.isOpen()) {                                       // one at a time: new messages wait
+    if (writer.isOpen() || pairer.isOpen()) {                    // one at a time: new messages wait
         speech.hide();
-        return writer.follow(post.courier.note(), style, body, here.rcWork, menuPixel(ghost->unit));
+        const bool pairing = pairer.isOpen();
+        return (pairing ? pairer : writer).follow(pairing ? post.courier.pairingNote() : post.courier.note(), style, body, here.rcWork, menuPixel(ghost->unit));
     }
     GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &used);
     const RECT &a = used.rcWork;
@@ -642,18 +643,6 @@ void App::speak(double t) {
     if (!post.courier.isSpeaking()) return speech.hide();
     if (menu.isOpen()) return;                                   // it would cover the menu
     speech.follow(post.courier.words(), style, body, here.rcWork, menuPixel(ghost->unit));
-}
-
-void App::askForPairing() {
-    Prompt::Request r;
-    r.title = L"Pairing";
-    r.note = L"Two Boos with the same code can send each other messages. Anyone who has the code can read and send them too, so share it only with your person. Empty it to stop.";
-    r.button = L"Save";
-    r.mayBeEmpty = true;
-    r.start = wide(post.courier.box.code);
-    r.status = [this] { return post.courier.state == Courier::State::connecting ? L"Not connected right now" : wide(post.courier.describe()); };
-    r.done = [this](const std::wstring &code) { return std::wstring(post.pair(utf8(code)) ? L"" : L"That isn\u2019t a pairing code"); };
-    Prompt::show(std::move(r));
 }
 
 // MARK: A newer Boo
@@ -695,7 +684,7 @@ LRESULT App::handle(UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case wmShowSettings: showSettings(); return 0;
-    case wmPost: post.handle(wp, lp); Prompt::refresh(); tick(); return 0;
+    case wmPost: post.handle(wp, lp); tick(); return 0;
     case wmUpdate: updateNews(UpdateNews(wp)); return 0;
     case WM_COMMAND: run(LOWORD(wp)); return 0;                  // only the tests send these
     case WM_POWERBROADCAST:
@@ -725,7 +714,6 @@ LRESULT App::handle(UINT m, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
         if (wp == SPI_SETWORKAREA) displaysChanged();
         SettingsWindow::refresh();
-        Prompt::refresh();
         return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wp) finish(); return 0;
