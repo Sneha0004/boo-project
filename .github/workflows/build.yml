@@ -30,7 +30,7 @@ jobs:
         if: always()
         with: { name: report-windows, path: report-windows.txt }
   mac:
-    runs-on: macos-latest
+    runs-on: macos-26-intel      # builds for both kinds of Mac. macos-latest had none free for hours
     defaults: { run: { shell: bash, working-directory: mac } }
     steps:
       - uses: actions/checkout@v4
