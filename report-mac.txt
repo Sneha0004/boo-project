@@ -1,0 +1,2 @@
+mac core ok
+Built build/Boo.app

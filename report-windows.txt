@@ -1,0 +1,6 @@
+Built D:\a\boo-project\boo-project\windows\build\Boo.exe 578 KB
+scaling 100%: 8 h, 39 naps, 39 nudges, 6.0 wakeups/s, longest off screen 1.3 s
+scaling 125%: 8 h, 40 naps, 40 nudges, 5.5 wakeups/s, longest off screen 1.4 s
+scaling 150%: 8 h, 39 naps, 38 nudges, 5.1 wakeups/s, longest off screen 1.5 s
+scaling 200%: 8 h, 39 naps, 39 nudges, 4.9 wakeups/s, longest off screen 1.4 s
+behaviour ok
