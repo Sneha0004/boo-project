@@ -1,0 +1,105 @@
+# Every upload is built and tested. A tag such as v4 also gives that version out: see the job "release".
+name: Build Boo
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash, working-directory: windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install ziglang==0.17.1
+      - run: python build.py 2>&1 | tee -a ../report-windows.txt
+      - name: Test how he behaves
+        run: |
+          exec > >(tee -a ../report-windows.txt) 2>&1
+          mkdir -p build/test
+          python -m ziglang c++ -std=c++20 -O2 src/ghost.cpp src/sprites.cpp src/renderer.cpp src/wardrobe.cpp test/test.cpp -o build/test/boo-test.exe
+          build/test/boo-test.exe build/test
+      - uses: actions/upload-artifact@v4
+        with: { name: Boo for Windows, path: windows/build/Boo.exe }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-windows, path: report-windows.txt }
+  mac:
+    runs-on: macos-latest
+    defaults: { run: { shell: bash, working-directory: mac } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the shared part
+        run: |
+          exec > >(tee -a ../report-mac.txt) 2>&1
+          mkdir -p build/test
+          clang++ -std=c++20 -O1 -Wall Core/boo.cpp ../windows/src/{ghost,renderer,sprites,wardrobe,box,courier,mailbox,json,update}.cpp test/test.cpp -o build/test/boo-mac-test
+          build/test/boo-mac-test
+      - run: ARCHS="arm64 x86_64" ./build.sh 2>&1 | tee -a ../report-mac.txt
+      - name: Start it and see that it stays up
+        run: |
+          exec > >(tee -a ../report-mac.txt) 2>&1
+          build/Boo.app/Contents/MacOS/Boo & pid=$!
+          sleep 8
+          kill -0 $pid
+          screencapture -x build/screen.png || true
+          kill $pid
+      - run: ditto -c -k --keepParent build/Boo.app build/Boo-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Boo for Mac
+          path: |
+            mac/build/Boo-mac.zip
+            mac/build/screen.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-mac, path: report-mac.txt }
+  # What Update Boo finds: both apps, and latest.json, which says which version this is and what the files add up to.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: built, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^constexpr int booVersion = \([0-9]*\);.*/\1/p' windows/src/update.h)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "The tag is $GITHUB_REF_NAME, but booVersion is $version"; exit 1; }
+          cd built
+          offer() { echo "{\"path\": \"download/v$version/$1\", \"sha256\": \"$(sha256sum "$1" | cut -d' ' -f1)\"}"; }
+          echo "{\"version\": $version, \"windows\": $(offer Boo.exe), \"mac\": $(offer Boo-mac.zip)}" > latest.json
+          cat latest.json
+          gh release create "v$version" Boo.exe Boo-mac.zip latest.json --repo "$GITHUB_REPOSITORY" --latest --title "Boo $version" \
+            --notes "**Boo.exe** is for Windows, **Boo-mac.zip** for the Mac. If you already have Boo, right-click him and choose Update Boo."
+  # The branch "report" says how the newest build went, for a computer without GitHub's own tools.
+  report:
+    if: always() && github.event_name != 'pull_request'
+    needs: [windows, mac, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: built, merge-multiple: true }
+      - env:
+          RESULT: windows ${{ needs.windows.result }}, mac ${{ needs.mac.result }}, release ${{ needs.release.result }}
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir report
+          mv built/report-*.txt built/screen.png report/ || true
+          echo "$GITHUB_SHA $GITHUB_REF_NAME $RESULT" > report/result.txt
+          cd report
+          git init -q -b report
+          git add -A
+          git -c user.name=Boo -c user.email=boo@localhost commit -q -m "How the newest build went"
+          git push -f "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" report

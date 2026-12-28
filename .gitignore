@@ -1,0 +1,14 @@
+build/
+__pycache__/
+.DS_Store
+*.exe.old
+*.exe.new
+
+# Only on the owner's computer, never uploaded: notes, drawings, previews and animation files.
+/CLAUDE.md
+/HANDOFF.md
+/pictures/
+/reference/
+/windows/art/*
+!/windows/art/font/
+/Boo.exe
